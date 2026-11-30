@@ -1,6 +1,6 @@
-# SP-AI-Workflow · Block 1: Model Selector — Spec (draft r2 for review)
+# SP-AI-Workflow · Block 1: Model Selector — Spec (r2, approved)
 
-**Status:** DRAFT r2. Waiting for the user's approval; no production code until approved.
+**Status:** APPROVED r2 (user, 2026-12-01). Build follows §22; step 0 live checks and step 1 labelling spend quota and wait for a stated budget (Q7).
 **Date:** 2026-12-01 · **Author:** Claude (Opus 5.5) for Prabhas
 **Builds on:** [`ROUTING-SPIKE.md`](ROUTING-SPIKE.md). Every capability this spec relies on is marked there as VERIFIED, or listed under §24 Open questions.
 **r2 changes** (from a research review the user approved):
