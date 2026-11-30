@@ -1,554 +1,679 @@
-# SP-AI-Workflow · Block 1: Model Selector — Spec (draft for review)
+# SP-AI-Workflow · Block 1: Model Selector — Spec (draft r2 for review)
 
-**Status:** DRAFT. Waiting for the user's approval; no production code until approved.
-**Date:** 2026-11-30 · **Author:** Claude (Opus 5.5) for Prabhas
-**Builds on:** [`ROUTING-SPIKE.md`](ROUTING-SPIKE.md). Every capability this spec relies on is marked there as VERIFIED, or listed under §20 Open questions.
+**Status:** DRAFT r2. Waiting for the user's approval; no production code until approved.
+**Date:** 2026-12-01 · **Author:** Claude (Opus 5.5) for Prabhas
+**Builds on:** [`ROUTING-SPIKE.md`](ROUTING-SPIKE.md). Every capability this spec relies on is marked there as VERIFIED, or listed under §24 Open questions.
+**r2 changes** (from a research review the user approved):
+- data before rules;
+- labels separate from routes;
+- cost per *successful* task, measured against three baselines, with a go/no-go;
+- a probe after the first steps;
+- escalation discipline;
+- effort before model, conditionally;
+- a staged rollout with guard limits and rollback.
 
 ---
 
 ## 0. The short version
 
-- **What it does.** For each **task** (not each prompt), the selector classifies the work on four axes: type × scope × risk × clarity.
-  - It uses rules first, and a Haiku call only when the rules can't decide.
-  - It picks a **pattern**, a **main-loop model**, **subagent models**, an **advisor** and, optionally, an **effort**.
-  - It applies them inside Claude Code through a mod, and shows a one-line badge.
-- **Mechanics** (all verified in the spike):
+- **v1 is "delegate first; pick the main model while the context is small".** The evidence (§2) says most savings come from:
+  1. **Haiku subagents for reading**;
+  2. **fresh, small contexts for new tasks**;
+  3. **effort**, if the step-0 test shows it doesn't break the cache.
+
+  Switching the main model mid-session is a small part. Claude Code caches almost all input, and a switch rewrites that cache.
+- **Data first.** Before any rule is written, past Claude Code transcripts are mined (read-only, local):
+  - segmented into tasks;
+  - labelled (Claude proposes labels; the user reviews a sample);
+  - split into a tuning set and a held-out set.
+
+  Rules are derived and tuned on that data.
+- **Labels describe; routes decide.** 23+ task types are kept as descriptive labels for logs and analysis. Routing uses **5 non-overlapping routes**, each with one policy.
+- **The metric is cost per successful task**, counting the whole trajectory, retries and escalation included.
+  - Every policy is compared with **always-Opus** (today), **`opusplan`**, and **always-Sonnet**.
+  - **Go/no-go:** if the selector doesn't beat all three on the held-out set *and* in shadow data, routing stays off.
+- **Rollout is staged.** Off → shadow → one route at a time, with per-route guard limits and automatic rollback to always-Opus. The policy file is versioned, and every log row carries the policy version.
+- **Mechanics** (verified in the spike):
   - `prompt.submit` classifies and adds context.
-  - `turn.step` sets the model and effort on **every request** of the task. A rewrite lasts one request, so the selector re-applies it each step.
+  - `turn.step` sets model and effort per request, re-applied every step because a rewrite lasts one request.
   - `agent.spawn` sets subagent models.
-  - The badge shows the result, because Claude Code's own model indicator does **not** change.
-- **Economics drive the design** (claude-api reference, cached 2026-11-03):
-  - Opus 5.5 costs $4/$20 per million tokens, Sonnet 5.5 $2/$10, Haiku 5.5 $0.10/$0.50.
-  - Opus is only **2×** Sonnet, and a mid-conversation switch rewrites the whole context into the new model's cache. So the cheapest wins are:
-    1. Haiku subagents for reading.
-    2. Fresh, small contexts for new tasks.
-    3. Stepping down only when the task is long enough to repay the cache rewrite (§10.3 break-even rule).
-  - Switching Opus→Sonnet also loses Opus's earlier thinking (Sonnet can't read it). That is one more reason to delegate rather than switch.
-- **Rollout.** Ship in **shadow mode** first: classify, show "would route → Sonnet", and log, without changing anything. Turn routing on only once the outcome log and the baseline show it is safe.
+  - A badge shows the result, because Claude Code's own model indicator doesn't change.
 
 ---
 
 ## 1. Goal and non-goals
 
-**Goal:** fewer tokens and less plan usage for the same results, by matching the model, pattern and effort to each coding task, inside the harness the user already uses (Claude Code: desktop Code tab, VS Code, JetBrains, terminal).
+**Goal:** a lower **cost per successful coding task** than today's always-Opus, without a lower success rate, inside the harness the user already uses (Claude Code: desktop Code tab, VS Code, JetBrains, terminal).
 
 **Non-goals (other blocks):**
-- Running work on non-Claude models. That is the future **sub-agent spawning** block; the selector only *recommends* external executors (§14).
-- Multi-step orchestration beyond injecting pattern guidance. That is the **orchestration** block.
+- Running work on non-Claude models: the future **sub-agent spawning** block. The selector only *recommends* (§19).
+- Multi-step orchestration beyond injecting pattern guidance: the **orchestration** block.
 - Non-coding work.
 - Tying to any one project.
 
 ---
 
-## 2. What the spike settled
+## 2. Evidence
+
+These findings come from the research review (8 articles, Anthropic's choosing-a-model page, about 25 routers, benchmarks and papers). They are **as summarised by that review session**; this session has not re-read the sources. The paper IDs are as given there.
+
+| Finding | Source | What it changes here |
+|---|---|---|
+| A rule-based router cost **3× unrouted Opus** by over-escalating. A trained classifier on embeddings plus metadata matched Opus quality at **53% less** spend. Opus used as the router caught only **7 of 147** hard steps. | TwinRouterBench (arXiv 2605.18859) | Rules must be tuned on data and guarded by cost per success (§13). Evaluate a trained classifier once labels exist (§8.5). **Never use Opus or Fable as the router.** |
+| Prompt-only routers plateau near each model's average and collapse out of distribution. Early-trajectory signals beat prompt-only by about **15 pp Route-AUC**. | Routing Plateau; SWE-Router (arXiv 2607.00053) | Add a probe: one re-evaluation after the first 1–2 steps (§8.4). |
+| **98.6%** of input tokens were cached. Delegating turns to a cheaper model **raised** cost in half the settings tested. | TurnCost (arXiv 2610.15093) | Keep the break-even rule (§11.3); v1 is delegate-first; cost is measured per task, not per token. |
+| OpenRouter Auto changes **effort before model**, and switches model only on a task change or repeated failure. | OpenRouter Auto | Effort before model, conditionally (§11.4); switches only at boundaries or on escalation. |
+| Cascades pay off only if the judge's error rate is ≤ about **0.1**. | RouterBench | Escalation triggers are **execution outcomes only** (tests, errors), never a model's self-assessment (§10.6). |
+| Many routers don't beat the best single model. | LLMRouterBench; RouterEval | Three fixed baselines and a go/no-go (§13). |
+| Few, **non-overlapping** routes; overlapping routes cause arbitrary routing. | Arch-Router | 5 routes with precedence; labels kept separate (§9). |
+| Staged rollout, independent guard limits, per-segment breakdowns, rollback through config, one schema for logs and eval cases. | LaunchDarkly (AI configs and experimentation) | §17 rollout; §15 one schema. |
+| Capability-first for advanced coding; evaluate on your own tasks; effort is a lever. | Anthropic, *Choosing a model* | Unsure → Opus; own-data evaluation; effort lever. |
+| Also reviewed: RouteLLM, FrugalGPT, AutoMix, Not Diamond, Martian, claude-code-router, ACRouter (2606.22902); articles by Eden AI, Cannyfore (×2), Collin Wilkins, Profound Logic CoderFlow, GainHQ, TestingTitbits. | — | General background for the pattern choices. |
+
+---
+
+## 3. What the spike settled
 
 | Capability | Status | Design consequence |
 |---|---|---|
-| Read the prompt and add context at `prompt.submit` | VERIFIED | The classifier lives here; the label and reason go to the model as context. |
-| Reroute a request at `turn.step` | VERIFIED; lasts **one request**; invisible to `/model` and `$.session.model()` | Re-apply on every step of the task. The badge is the source of truth. Context tells the model which model it is, since Sonnet called itself Opus. |
-| Reroute subagent requests at `turn.step` (`e.agentId`) | VERIFIED | Can override any subagent, including built-ins whose type we don't control. |
-| Set a subagent's model at `agent.spawn` | VERIFIED | The primary way to set subagent models. |
-| Haiku via `$.model.complete` / `$.model.classify` | VERIFIED; counts in session cost; counting against the Max limit presumed, not proven | Fallback classifier only, about 100 tokens a call. |
-| Set effort per request at `turn.step` | VERIFIED (low: 0 thinking tokens, max: 179) | Effort *can* be automated (§9.3). A mid-conversation change may cost cache, so only change it at boundaries. |
-| Badge (`AbovePrompt`) and status line | VERIFIED in the test kit, all 4 surfaces; live render pending | Badge per task; live check is in build step 0. |
-| Cost of a switch | VERIFIED: about the whole conversation rewritten to the new model's cache; switching back within the TTL is cheap | Break-even rule (§10.3). |
-| Thinking dropped on a switch | Documented for Opus→Sonnet, not observed | Prefer delegation to subagents over main-loop switches. |
-| Server-side advisor tool in this build (`[AdvisorTool] … claude-opus-5-5`) | Observed in the debug log | The worker + advisor pattern may use it natively (open question Q6). |
+| Read the prompt and add context at `prompt.submit` | VERIFIED | The classifier lives here; the label, route and reason go to the model as context. |
+| Reroute a request at `turn.step` | VERIFIED; lasts **one request**; invisible to `/model` and `$.session.model()` | Re-apply on every step. The badge is the source of truth. Context tells the model which model it is (Sonnet called itself Opus). |
+| Reroute subagent requests at `turn.step` (`e.agentId`) | VERIFIED | Can override any subagent, including built-ins. |
+| Set a subagent's model at `agent.spawn` | VERIFIED | The primary way to delegate. |
+| Haiku via `$.model.complete` / `$.model.classify` | VERIFIED; counts in session cost; counting against Max presumed | Fallback classifier only, about 100 tokens a call. |
+| Set effort per request at `turn.step` | VERIFIED (low: 0 thinking tokens, max: 179) | The cache effect of a change is **unmeasured** → step 0 (§11.4). |
+| Badge and status line | VERIFIED in the test kit, 4 surfaces; live pending | Live check in step 0. |
+| Cost of a switch | VERIFIED: about the whole conversation rewritten to the new model's cache | Break-even rule (§11.3). |
+| Thinking dropped Opus→Sonnet | Documented by the API, not observed | Delegate rather than switch. |
+| Server-side advisor tool in this build | Observed in the debug log | Conflicts with clean-restart escalation (§10.6; Q5). |
+| Per-request model, usage and cache fields in transcripts | VERIFIED in stream-json; transcripts carry the same | Makes the transcript mining (§16) possible. |
 
 ---
 
-## 3. Architecture
+## 4. Architecture
 
 ```
-            ┌──────────────── harness-neutral core (TypeScript, pure) ────────────────┐
- prompt ──► │ tags → boundary detector → signals → rules classifier → (Haiku fallback) │
- + repo     │        → decision table + floors + break-even + local outcomes           │
- signals    │        → Recommendation (§11)                                            │
-            └──────────────────────────────────┬──────────────────────────────────────┘
-                                               │ ports (read file, git stat, small-model classify, log)
-            ┌──────────────────────────────────▼──────────────────────────────────────┐
-            │ Claude Code adapter (plugin mod)                                         │
-            │  prompt.submit  → run core, store task label in $.state, add context     │
-            │  turn.step      → model + effort for main / subagent, every step         │
-            │  agent.spawn    → subagent model by type and pattern                     │
-            │  tool.call      → watch test runs and repeated errors (advisor trigger)  │
-            │  turn.complete  → outcome events                                         │
-            │  ui.render AbovePrompt + $.ui.status → badge                             │
-            └──────────────────────────────────────────────────────────────────────────┘
-            Later adapters: OpenCode, Kilo Code, Codex, through the same core.
+            ┌───────────────────── harness-neutral core (TypeScript, pure) ─────────────────────┐
+ prompt ──► │ tags → boundary detector → signals → label + route classifier → (Haiku fallback)  │
+ + repo     │   → policy(route) + floors + break-even + effort rule → Recommendation (§12)      │
+ signals    │   probe (after 1–2 steps): files read, errors, tests, diff size → re-evaluate once │
+            │   escalation controller: execution triggers → ≤1 clean-restart escalation         │
+            └──────────────────────────────────────┬─────────────────────────────────────────────┘
+                                                   │ ports (read file, git stat, small-model classify, log)
+            ┌──────────────────────────────────────▼─────────────────────────────────────────────┐
+            │ Claude Code adapter (plugin mod)                                                    │
+            │  prompt.submit → classify, store task in $.state, add context                       │
+            │  turn.step     → model + effort, main and subagents, every step; feeds the probe     │
+            │  agent.spawn   → subagent model by route and pattern                                │
+            │  tool.call     → test results, error signatures, tool errors (probe and escalation) │
+            │  turn.complete → outcome events · ui.render AbovePrompt + $.ui.status → badge       │
+            └────────────────────────────────────────────────────────────────────────────────────┘
+ Offline (CLI, Node): transcript miner · labeller · counterfactual evaluator · outcome ingest · guards
 ```
 
-The core has **no I/O of its own**; everything goes through ports, so the same rules run in Claude Code, in the baseline script, in unit tests, and later in other harnesses.
+The core has **no I/O of its own**. The same code runs in the adapter, the offline evaluator, unit tests, and later in other harnesses.
 
 ---
 
-## 4. Triggers, tags and config
+## 5. Triggers, tags, config and policy
 
-### 4.1 Config file: `.sp-ai-workflow.yaml` at the repo root
-
+### 5.1 Config file: `.sp-ai-workflow.yaml` at the repo root
 - **Why this name and format:**
-  - **One file for every block** (`modelSelector:`, later `spawning:`, `planning:` …), so a repo opts into SP-AI-Workflow in one place.
-  - **Harness-neutral:** not under `.claude/`, because OpenCode, Kilo and Codex adapters will read it too.
-  - **YAML:** it needs comments (rules people tune and explain), and it matches the model catalog (§15). A published JSON Schema gives editors validation and completion: `# yaml-language-server: $schema=…`.
-  - **Dotfile at the root**, like `.editorconfig` or `.prettierrc`: found by walking up from the cwd, committed so a team shares it.
+  - One file for every block (`modelSelector:`, later `spawning:` …).
+  - Harness-neutral: not under `.claude/`.
+  - YAML, because it needs comments; it matches the catalog. A JSON Schema gives editors validation.
+  - A dotfile at the root, found by walking up like `.editorconfig`, and committed so a team shares it.
 - **Personal overrides:** `.sp-ai-workflow.local.yaml`, gitignored.
-- **User level:** `~/.sp-ai-workflow/config.yaml` holds defaults, the list of sensitive repos, external-model approvals and the outcome DB location. Secrets are never stored here; API keys are named by environment variable only.
-- **Risk:** the mod runtime has no Node, so the YAML parser must be a bundled pure-JS one. This is checked in build step 0. Fallback: the same schema as `.sp-ai-workflow.json`.
+- **User level:** `~/.sp-ai-workflow/config.yaml` holds sensitive repos, external-model approvals and the data location. API keys are named by environment variable only.
+- **Risk:** the mod has no Node, so the YAML parser is bundled and pure JS (checked in step 0). Fallback: the same schema as JSON.
 
 ```yaml
 # .sp-ai-workflow.yaml
 modelSelector:
-  mode: auto            # auto | shadow | off   (shadow = classify, badge, log; never route)
-  effort: fixed         # fixed | auto          (fixed = leave the session's effort alone)
-  floors:
-    main: sonnet        # the main loop never goes below this
-    unsure: opus        # used when off, unsure, or confidence is under the threshold
-  riskyPaths:           # per-project minimum model for the main loop and the advisor
+  mode: shadow          # off | shadow | auto. auto enables only routes the policy marks `enabled`
+  floors: { main: sonnet, unsure: opus }
+  riskyPaths:
     - { glob: "db/migrations/**", minModel: opus, risk: high }
     - { glob: "src/auth/**",      minModel: opus, risk: high }
     - { glob: "infra/**",         minModel: sonnet, risk: high, advisor: required }
-  sensitive: false      # true = never send anything to an external model
-  external:             # recommendations only; running them is the spawning block's job
-    allowed: false      # also needs a one-time per-repo approval (§14.2)
-  classifier:
-    confidence: 0.7     # below this → Haiku fallback; still below → floors.unsure
+  sensitive: false
+  external: { allowed: false }
+  classifier: { confidence: 0.7 }
 ```
 
-### 4.2 Per-prompt tags
+### 5.2 Policy file (versioned, separate from repo config)
+- The routing policy lives in **`policy/model-selector.policy.yaml`**, in this repo and shipped with the plugin. It holds:
+  - route definitions and precedence;
+  - the type→route map;
+  - each route's models, pattern and effort rule;
+  - guard limits;
+  - each route's state (`off | shadow | enabled | rolled-back`).
+- It has a **semver version plus a content hash**, e.g. `policy: 0.3.1+a1b2c3`.
+- **Every log row records it.**
+- Rollback is a config change: a route's state flips to `rolled-back` (→ always-Opus for that route), written by the guard job (§17) or by hand.
+- A user-level `~/.sp-ai-workflow/route-state.yaml` overrides route states, so an automatic rollback never edits the repo.
 
-Tags match as whole tokens, case-insensitive, anywhere in the prompt. They are stripped before the model sees the prompt (verified: the text rewrite works).
+### 5.3 Per-prompt tags
+Tags match as whole tokens, case-insensitive; they are stripped before the model sees the prompt (verified).
 
-| Tag | Effect | Scope |
-|---|---|---|
-| `#auto` | Selector on for this prompt's task, even if the config says `off` or there is no config | Current task |
-| `#manual` | Selector off: no routing, badge `manual` | Current task |
-| `#opus` / `#sonnet` / `#haiku` | Force the **main-loop** model; counts as a task boundary (the user chose it) | Current task |
-| `#new` (proposed) | Force a task boundary | Next task |
+| Tag | Effect |
+|---|---|
+| `#auto` | Selector on for this task, even with no config (still obeys route states) |
+| `#manual` | Selector off for this task; badge `manual` |
+| `#opus` / `#sonnet` / `#haiku` | Force the main-loop model; counts as a task boundary; **logged as a labelled correction** (§15.3) |
+| `#new` | Force a task boundary |
 
-- `#haiku` and the floor: by default the main loop doesn't go below Sonnet. `#haiku` then puts the task's **subagents** on Haiku, keeps the main loop on Sonnet, and the badge says so. A config flag `allowHaikuMain: true` lets `#haiku` force the main loop too (Q3).
-- With no config file and no tag, the selector is **off**. Installing the plugin alone changes nothing.
+- `#haiku` keeps the main loop on Sonnet and puts subagents on Haiku, unless `allowHaikuMain: true` (Q3).
+- With no config and no tag, the selector is **off**.
 
 ---
 
-## 5. Task-level labels and boundaries
+## 6. Task-level labels and boundaries
 
-- **A label belongs to a task, not a prompt.** Follow-ups inherit it: "yes, go ahead", "do it", "fix that too", "now run the tests", answers to the model's questions.
-- **The model and effort never change mid-task.** Escalation inside a task goes to the **advisor**, a subagent or the native advisor tool, never to a switch of the main loop.
+- **A label and route belong to a task, not a prompt.** Follow-ups inherit them: "yes, go ahead", "fix that too", answers to the model's questions.
+- The main model and effort change **only** at:
+  - a task boundary;
+  - the single probe re-evaluation while the context is small (§8.4);
+  - never otherwise.
+- Escalation goes to a clean-restarted advisor or subagent (§10.6), never to a main-loop switch.
 
 A new task starts when any of these holds (checked in order):
-
-1. A tag that forces a boundary: `#new`, or a `#model` tag.
+1. `#new` or a `#model` tag.
 2. A session start, `/clear`, or a compaction boundary.
 3. The previous turn ended with an answer and no open plan or question, **and** the new prompt doesn't read as a follow-up:
-   - *Follow-up* rules: short affirmations; prompts under ~12 words with a pronoun or "also/too/again"; replies to a question the model asked; references to files already in the task.
-   - *New-task* rules: an imperative with a new subject or new file paths; a different task type from the rules classifier with confidence ≥ 0.8.
-4. Still ambiguous: `$.model.classify(prompt + last answer summary, ["continue", "new task"], { model: "haiku" })`. If that is still undecided, treat it as **continue** (the safe choice: no switch).
+   - *Follow-up:* short affirmations; under ~12 words with a pronoun or "also/too/again"; a reply to the model's question; files already in the task.
+   - *New task:* an imperative with a new subject or paths; a different route from rules with confidence ≥ 0.8.
+4. Still ambiguous: `$.model.classify(…, ["continue","new task"], { model: "haiku" })`; if undecided, **continue**.
 
-- **Stepping down at a boundary is automatic** (Opus → Sonnet), subject to the break-even rule (§10.3).
-- **Stepping up at a boundary is automatic** when the new task's rules call for it.
-- Either way, the badge shows `↓`/`↑` with the reason.
+These boundary rules are themselves **tuned on the labelled transcript set** (§16), where segment boundaries are part of the labels.
 
 ---
 
-## 6. Classification: four axes
+## 7. Descriptive task labels (for logs and analysis only)
 
-### 6.1 Axes
+Labels never decide a route on their own. They feed the type→route map (§9.2), analysis, per-segment guard breakdowns and the benchmark priors. `id` is used in logs.
 
-| Axis | Values | Main signals |
-|---|---|---|
-| **Type** | §7 list (23 types + migration subtypes) | Prompt keywords and verbs; stack traces; file kinds named; slash command used |
-| **Scope** | `XS` 1 file, <20 lines · `S` 1–3 files · `M` 4–15 files · `L` >15 files or cross-package · `?` | Paths named in the prompt; current `git diff --stat`; matched file count for symbols named; "all/every/across" wording |
-| **Risk** | `low` · `med` · `high` | Risky paths (config + defaults: migrations, auth, payments, infra, CI, Dockerfiles, Terraform, `.env*`); prod/incident words; destructive ops (drop, delete, force-push, rotate); **no tests found → +1 level** |
-| **Clarity** | `clear` · `partial` · `vague` | Concrete acceptance (expected output, failing test, repro steps), files named, short design-y asks ("how should we…") |
+| id | Label | id | Label |
+|---|---|---|---|
+| `typo-rename` | Typo or rename | `review-code` | Code review |
+| `bug-known` | Bug fix, cause known | `review-security` | Security review |
+| `bug-unknown` | Bug fix, cause unknown | `incident` | Production incident, error tracking |
+| `test-unit` · `test-integration` · `test-e2e` | Writing tests | `performance` | Performance |
+| `feature-small` | Small feature | `docs` | Documentation |
+| `feature-large` | Large feature | `explore` | Codebase questions, exploration |
+| `refactor` | Refactor | `ci-cd` | CI/CD |
+| `migration-schema` | Migration: schema | `build-deploy` | Build and deployment |
+| `migration-data` | Migration: data | `deps` | Dependency management |
+| `migration-framework` | Migration: framework | `data-db` | Data and database operations |
+| `migration-language` | Migration: language | `scaffold` | Environment and scaffolding |
+| `migration-dependency` | Migration: dependency upgrade | `observability` | Observability and logging |
+| `migration-api` | Migration: API version | `release-git` | Release and git operations |
+| `architecture` | Architecture or design | `prompt-agent` | Prompt and AI-agent engineering |
 
-### 6.2 Repo signals (cheap, local, cached per session)
+**Axes** (also descriptive, and route inputs):
 
-- `git status` / `git diff --stat`: changed files and lines.
-- Languages from the extensions of named or changed files, plus manifest files (`package.json`, `pyproject.toml`, `go.mod`, `Cargo.toml` …).
-- Whether tests exist: test dirs and globs (`**/*.test.*`, `tests/`, `spec/`, `__tests__`), test config (`jest`, `vitest`, `pytest.ini`, `go test` packages), and a test script in a manifest.
-- CI present (`.github/workflows`, `.gitlab-ci.yml` …); risky-path matches.
+| Axis | Values |
+|---|---|
+| Scope | `XS` 1 file, <20 lines · `S` 1–3 files · `M` 4–15 files · `L` >15 files or cross-package · `?` |
+| Risk | `low` · `med` · `high` |
+| Clarity | `clear` · `partial` · `vague` |
 
-### 6.3 Rules first, Haiku second
-
-1. **Rules** score every type from keyword and signal features, each rule a line of data in `rules/*.yaml`, and produce `{ type, scope, risk, clarity, confidence }`.
-2. If confidence is below the threshold (default 0.7), or the top two types are within 0.1 of each other: **`$.model.classify`** with Haiku, given the shortlisted labels only (2–5) and the prompt. About 100 input tokens; time limit 8 s.
-3. If Haiku can't decide, or times out: use **`floors.unsure` (Opus)**, label `unsure`, and log it so the rules can be improved.
-
-Scope, risk and clarity come from rules only; Haiku decides only the type. That keeps the cheap call small and its answer checkable.
-
----
-
-## 7. Task types
-
-`id` is what config, logs and rules use.
-
-| id | Task type | Example prompts |
-|---|---|---|
-| `typo-rename` | Typo or rename | "rename `getUser` to `fetchUser`", "fix the typo in README" |
-| `bug-known` | Bug fix, cause known | "off-by-one in `paginate()` line 42" |
-| `bug-unknown` | Bug fix, cause unknown | "login sometimes 500s", a pasted stack trace |
-| `test-unit` / `test-integration` / `test-e2e` | Writing tests | "add unit tests for `parseDate`" |
-| `feature-small` | Small feature (≤ S scope) | "add a `--json` flag" |
-| `feature-large` | Large feature (≥ M scope) | "add OAuth login" |
-| `refactor` | Refactor | "extract the payment logic into a service" |
-| `migration-schema` | Migration: database schema | "add a non-null column with a backfill" |
-| `migration-data` | Migration: data | "move user prefs from JSON blobs to a table" |
-| `migration-framework` | Migration: framework | "Express → Fastify", "React class → hooks" |
-| `migration-language` | Migration: language | "convert to TypeScript", "Py2 → 3" |
-| `migration-dependency` | Migration: dependency upgrade | "bump Next 14 → 15" |
-| `migration-api` | Migration: API version | "Stripe API 2023 → 2025", internal v1→v2 |
-| `architecture` | Architecture or design | "how should we split this monolith?" |
-| `review-code` | Code review | "review this PR" |
-| `review-security` | Security review | "audit auth for vulnerabilities" |
-| `incident` | Production incident, error tracking | "prod is down", Sentry issue links |
-| `performance` | Performance | "this endpoint takes 4 s" |
-| `docs` | Documentation | "document the CLI flags" |
-| `explore` | Codebase questions, exploration | "where is X handled?", "explain this module" |
-| `ci-cd` | CI/CD | "fix the failing workflow" |
-| `build-deploy` | Build and deployment | "the Docker build fails", "deploy to staging" |
-| `deps` | Dependency management | "remove unused deps", "audit vulnerabilities" |
-| `data-db` | Data and database operations | "write a query for…", "clean duplicates" |
-| `scaffold` | Environment and project scaffolding | "set up a new Vite app", "devcontainer" |
-| `observability` | Observability and logging | "add structured logging", "add metrics" |
-| `release-git` | Release and git operations | "write the changelog", "rebase onto main" |
-| `prompt-agent` | Prompt and AI-agent engineering | "improve this system prompt", "design a subagent" |
+Signals: paths named in the prompt, `git diff --stat`, languages and manifests, whether tests exist (no tests → risk +1), CI present, risky-path matches, stack traces, destructive verbs.
 
 ---
 
-## 8. Benchmark presets (chosen automatically per type)
+## 8. Classification
 
-**Direct** = the benchmark measures substantially this kind of task. **Proxy** = correlated capability only.
-Scores live in the catalog (§15) with source and date; this spec holds no numbers on purpose. Public benchmarks only **seed** the choice: local outcomes outweigh them as data accumulates (§12.3).
+### 8.1 What is classified
+`{ label, scope, risk, clarity } → route`. Then a **route-level confidence** decides whether to fall back.
 
-| Task types | Primary preset | Evidence | Secondary | Notes |
-|---|---|---|---|---|
-| `bug-known`, `typo-rename` (single-file), small local patches | **SWE-bench Verified** | Direct | Aider Polyglot | Skews to Python repos; weaker evidence for other languages |
-| `bug-unknown`, `feature-small`, `feature-large`, `refactor` (M/L), `migration-framework`, `migration-api` | **SWE-bench Pro** | Direct | Artificial Analysis (agentic) | Longer-horizon, multi-file, harder to contaminate |
-| `ci-cd`, `build-deploy`, `scaffold`, `deps`, `migration-dependency`, `observability`, `release-git`, `incident` (ops side) | **Terminal-Bench** | Direct | Artificial Analysis | Shell, build and environment competence |
-| `typo-rename` (multi-file), `migration-language`, mechanical `refactor`, `docs` edits in code | **Aider Polyglot** | Direct for edit-format adherence and multiple languages; proxy for large codebases | SWE-bench Verified | Measures *following edit instructions precisely* across 6 languages |
-| `performance`, algorithmic `feature-small`, new functions, `test-unit` | **LiveCodeBench** | Proxy (contest-style), direct for self-repair | SWE-bench Verified | Freshness-filtered |
-| `explore`, `architecture`, `review-code`, `review-security`, `prompt-agent`, `docs`, `data-db`, `migration-schema`, `migration-data`, `test-integration`, `test-e2e` | **Artificial Analysis** (intelligence, coding and agentic indices) | Proxy | SWE-bench Pro | No public benchmark fits these well. **Local outcomes are the primary evidence** once there is any. |
+### 8.2 Rules first, derived from data
+- Rules are data (`rules/*.yaml`): keyword and signal features with weights.
+- They are **derived and tuned on the tuning split** of the labelled transcripts (§16), not written from guesses.
+- The held-out split is never used for tuning.
 
----
+### 8.3 Haiku fallback
+- If route confidence is below the threshold, or the top two routes are within 0.1: `$.model.classify` with **only the shortlisted route names** (2–3) and the prompt, plus at most 8 s and ~100 tokens.
+- If it is still unsure: **`unsure` → Opus main**.
 
-## 9. Patterns
+### 8.4 Probe: one re-evaluation after the first steps
+- After the task's **first 1–2 model steps** (counted at `turn.step`), the classifier runs once more with execution signals:
+  - files read (count, spread across packages);
+  - errors hit (tool errors, stack traces in output);
+  - test results (ran, passed, failed);
+  - diff size so far.
+- **What it may change:**
+  - **The main model**, only if the conversation beyond the shared system prefix is still under the break-even threshold (§11.3: switchCost is cents). In practice, early in a fresh task.
+  - **Otherwise only subagent and advisor choices**: add scouts, attach an advisor, raise the risk floor for the advisor.
+- **One re-evaluation per task.** Its result is logged as `reclassified` with before and after.
 
-### 9.0 Solo
-One model does the task in the main loop. Used for small, clear, low-risk work.
-
-### 9.1 Strong planner + cheap executor
-**For:** predictable implementation (clear small features, scoped refactors, migrations with a known recipe).
-- An **Opus planner subagent** reads the relevant code and writes the plan **and the failing tests first**. It returns the plan and the test file paths.
-- The **Sonnet main loop** implements until the tests pass.
-- A subagent, not a main-loop switch, because the task never changes model mid-way and Opus's planning context doesn't pollute the main cache.
-- *Claude Code wiring:* the selector adds context telling the main loop to dispatch a Plan subagent first. `agent.spawn` sets that subagent to Opus at high effort.
-
-### 9.2 Cheap worker + strong advisor
-**For:** unknown bugs, performance, flaky CI.
-- The **Sonnet main loop** works; an **Opus advisor** is consulted:
-  - after **two failed test runs**, or
-  - when the **same error repeats** (same normalised error signature twice), or
-  - before any **irreversible action** at high risk.
-- *Claude Code wiring:* the `tool.call` hook watches Bash calls that run tests (matched by the project's test command and framework output) and their exit codes. At the trigger it adds a reminder (`$.session.append`): "Two test runs failed: consult the advisor before the next attempt." The advisor is an Opus subagent of a type the plugin registers (`advisor`, read-only tools), or the native server-side advisor tool if available (Q6).
-
-### 9.3 Cheap read-only fan-out (map-reduce)
-**For:** exploration, review, migration inventories, "find every X".
-- **Haiku read-only subagents** (Explore-type, or a plugin `scout` type with Read/Grep/Glob only), each on a slice.
-- The **Sonnet main loop** reduces the results.
-- *Wiring:* `agent.spawn` maps read-only agent types → Haiku; the context suggests the fan-out with slice boundaries.
-
-### 9.4 Hybrid
-**For:** large features, large refactors, framework and language migrations, incidents.
-1. Fan out (Haiku scouts) to gather context.
-2. **Opus planner** subagent writes the plan and failing tests.
-3. **Sonnet main loop** executes.
-4. **Opus advisor** acts as circuit breaker (9.2 triggers) and does a **final diff review** before the task is declared done.
-
-### 9.5 Effort
-- **Default (the user's decision): `effort: fixed`.** The selector leaves the session's effort setting (high) alone.
-- **`effort: auto` (offered, because the spike proved it works).** The rules table's effort column is applied per request through `turn.step`, at task boundaries only, never below `medium` on the main loop.
-- Recommendation: try `auto` in shadow first, then enable it once Q1 (the cache cost of effort changes) is measured.
-- Anthropic's own advice applies: try **the same strong model at lower effort** before a cheaper model, because it keeps one cache namespace. That is why the break-even rule (§10.3) prefers "keep the model, lower the effort" for short tasks in long contexts.
+### 8.5 Trained classifier (later; never Opus or Fable as the router)
+- Once the labelled set exists, evaluate a **simple trained classifier** against the rules, on the same held-out split and by the same metric (cost per success, §13):
+  - logistic regression on cheap features (keywords, signals, probe features);
+  - optionally a small embedding model (Q9).
+- Whichever wins becomes the default. The rules stay as the explainable fallback.
+- **Opus and Fable are never used as the router** (TwinRouterBench: 7 of 147).
 
 ---
 
-## 10. Rules table
+## 9. Routes (what actually decides)
 
-### 10.1 Base rows
-Executor = main-loop model. Scouts = read-only fan-out subagents. Effort applies only when `effort: auto`.
+### 9.1 Five non-overlapping routes, by precedence
+A task gets the **first** route whose condition holds, so routes cannot overlap.
 
-| Type | Default pattern | Main loop | Subagents | Advisor (trigger) | Step up when | Auto effort |
+| # | Route | Condition (from labels, axes and signals) | Main loop | Pattern | Subagents | Advisor |
 |---|---|---|---|---|---|---|
-| `typo-rename` | Solo | Sonnet | Haiku scouts for >10-file renames | — | Tests fail twice → advisor | low |
-| `bug-known` | Solo → Worker+Advisor | Sonnet | — | Opus (2 fails / repeat error) | Advisor says "cause wrong" → relabel `bug-unknown` | medium |
-| `bug-unknown` | Worker+Advisor (≤M, risk ≤ med); Hybrid (L or risk high) | Sonnet | Haiku scouts (logs, call sites) | Opus | Risk high + clarity vague → Opus main at the next boundary | high |
-| `test-unit` | Solo | Sonnet | — | — | — | medium |
-| `test-integration` | Solo | Sonnet | Haiku scouts (fixtures, setup) | Opus on 2 fails | — | medium |
-| `test-e2e` | Worker+Advisor | Sonnet | Haiku scouts | Opus on flakiness or repeat error | — | high |
-| `feature-small` | Planner+Executor (clear); Solo (XS) | Sonnet | Opus planner | — | Clarity vague → Opus main | medium |
-| `feature-large` | Hybrid | Sonnet | Haiku scouts, Opus planner | Opus + final review | Clarity vague → Opus main for the design task first | high |
-| `refactor` | Solo (≤S); Planner+Executor (M); Hybrid (L) | Sonnet | Opus planner pins behaviour with tests first | Opus final review (M/L) | — | medium |
-| `migration-schema` | Planner+Executor | Sonnet (floor Opus if a risky path) | Opus planner (reversible plan, dry run) | Opus, **required**, final review | Always risk high | high |
-| `migration-data` | Planner+Executor | **Opus** (irreversible by default) | Opus planner, Haiku scouts for data shape | Opus final review | — | high |
-| `migration-framework` | Hybrid | Sonnet | Haiku scouts (inventory), Opus planner | Opus | — | high |
-| `migration-language` | Hybrid | Sonnet | Haiku scouts; batch workers Sonnet | Opus final review | — | medium |
-| `migration-dependency` | Worker+Advisor | Sonnet | Haiku scouts read changelogs and usages | Opus on 2 fails | Major version + no tests → Planner+Executor | medium |
-| `migration-api` | Planner+Executor (few call sites); Hybrid (many) | Sonnet | Haiku scouts, Opus planner | Opus | — | medium |
-| `architecture` | Solo + fan-out | **Opus** | Haiku scouts for context | — | (Fable 5.2 for the hardest calls: Q4) | high |
-| `review-code` | Fan-out + reduce | Sonnet | Haiku scouts per file or area | Opus when risk high | Risk high → Opus main | medium |
-| `review-security` | Fan-out + reduce | **Opus** | Sonnet scouts (judgment needed), never external | — | — | high |
-| `incident` | Hybrid | **Opus** (unsure + high risk) | Haiku scouts (logs, recent deploys) | — | — | high |
-| `performance` | Worker+Advisor | Sonnet | Haiku scouts (hot paths) | Opus on 2 failed measurements | — | high |
-| `docs` | Solo | Sonnet | Haiku scouts for large doc sets | — | — | low |
-| `explore` | Fan-out + reduce | Sonnet | Haiku scouts | — | Question is design-level → relabel `architecture` | low |
-| `ci-cd` | Worker+Advisor | Sonnet | Haiku scouts (logs) | Opus on 2 fails | — | medium |
-| `build-deploy` | Worker+Advisor | Sonnet | Haiku scouts | Opus, **required before** prod or irreversible steps | — | medium |
-| `deps` | Solo | Sonnet | Haiku scouts (usage audit) | — | — | low |
-| `data-db` | Solo (read); Worker+Advisor (write) | Sonnet (read) / **Opus** (destructive write) | Haiku scouts (schema) | Opus for writes | — | medium |
-| `scaffold` | Solo | Sonnet | — | — | — | low |
-| `observability` | Solo | Sonnet | Haiku scouts | — | — | medium |
-| `release-git` | Solo | Sonnet | Haiku (changelog draft) | Opus before force-push or history rewrite | — | low |
-| `prompt-agent` | Solo (edit) / Planner+Executor (new agent) | Sonnet (edit) / **Opus** (design) | — | Opus review | — | high |
+| R1 | **design-or-high-risk** | risk `high` (risky path, prod incident, security, destructive data, schema or data migration), **or** label `architecture` / agent design, **or** `unsure` | **Opus** | Solo + read-only fan-out | Haiku scouts (Sonnet for security reads) | Opus final diff review when edits were made |
+| R2 | **read-only** | No edits expected: `explore`, Q&A, `review-code` that returns comments only | Sonnet if context small, else keep the current model (break-even) | Fan-out + reduce | Haiku scouts | — |
+| R3 | **mechanical-bulk** | Clarity `clear` **and** the same transformation over many files (≥ M): multi-file renames, codemods, language-migration batches, version bumps across call sites | Sonnet | Fan-out workers | Haiku or Sonnet workers per batch | Opus final review of a sample plus the diff summary |
+| R4 | **multi-file-or-unclear** | Scope ≥ M, **or** clarity `partial`/`vague`, **or** label `bug-unknown`/`performance`/`ci-cd`/`build-deploy` failures | Sonnet | Worker + advisor; Hybrid (planner first) when scope `L` | Haiku scouts; Opus planner (writes failing tests first) for `L` | Opus on escalation triggers (§10.6) |
+| R5 | **routine-edit** | Everything else: scope ≤ S, clarity `clear`, risk ≤ `med` | Sonnet | Solo | — | Opus on escalation triggers |
 
-### 10.2 Modifiers (applied in this order; the first that sets a value wins, except floors, which only raise)
-1. **Tags** (`#manual`, `#opus` …).
-2. **Unsure** (confidence below threshold after Haiku) → main = `floors.unsure` (Opus).
-3. **Risk high** → the advisor is required; final diff review by Opus; risk high + clarity vague → main = Opus.
-4. **Clarity vague** (and not exploration) → main = Opus, *or* add a clarifying question first (Q8).
-5. **No tests and scope ≥ S** → risk +1 (done in §6), and the planner is told to write tests first.
-6. **Risky-path floors** → main and advisor ≥ `minModel` for any task touching a matching path. This is applied again whenever a later step edits a matching file: it raises the **advisor** requirement mid-task, never the main model.
-7. **Local outcomes** (§12.3) → may raise a row's main model; may suggest (never apply) a lower one until the user accepts.
-8. **Main floor** → never below `floors.main` (Sonnet) unless `allowHaikuMain`.
+- **Risk floors** (`riskyPaths`) apply on top of any route: main and advisor ≥ `minModel`. A risky path found by the probe or by a later edit raises the **advisor** requirement, never the main model mid-task.
+- **Main floor:** never below Sonnet unless `allowHaikuMain`.
 
-### 10.3 Break-even rule for main-loop switches
-A switch rewrites the conversation into the new model's cache once. Measured in the spike: about 22k tokens of a 45k context; prices from the API reference.
+### 9.2 Label → route map (default; overridden by the conditions above)
+
+| Default route | Labels |
+|---|---|
+| R1 | `architecture`, `review-security`, `incident`, `migration-schema`, `migration-data`, `data-db` (destructive writes), `prompt-agent` (new agent design) |
+| R2 | `explore`, `review-code` (comments only), `docs` (questions about docs) |
+| R3 | `typo-rename` (multi-file), `migration-language`, `migration-dependency` (mechanical), `migration-api` (many call sites, clear mapping) |
+| R4 | `bug-unknown`, `feature-large`, `refactor` (M/L), `migration-framework`, `performance`, `ci-cd`, `build-deploy`, `test-e2e`, `test-integration` |
+| R5 | `typo-rename` (single file), `bug-known`, `feature-small`, `refactor` (≤S), `test-unit`, `docs` (writing), `deps`, `scaffold`, `observability`, `release-git`, `data-db` (read), `prompt-agent` (edits) |
+
+The map is a starting point: the tuning split may move labels between routes, and the change is recorded in the policy version.
+
+### 9.3 Benchmark priors per route (direct vs proxy)
+Public benchmarks only **seed** route-model priors before local data exists (§15.4). Scores live in the catalog with source and date.
+
+| Route | Primary preset | Evidence | Secondary |
+|---|---|---|---|
+| R1 design/high-risk | Artificial Analysis (intelligence and agentic) | Proxy | SWE-bench Pro |
+| R2 read-only | Artificial Analysis (code Q&A and agentic) | Proxy | — |
+| R3 mechanical-bulk | **Aider Polyglot** | Direct (edit adherence, multiple languages) | SWE-bench Verified |
+| R4 multi-file/unclear | **SWE-bench Pro** | Direct | Terminal-Bench, for `ci-cd` and `build-deploy` labels |
+| R5 routine-edit | **SWE-bench Verified** | Direct (Python-skewed) | LiveCodeBench for new functions and algorithms |
+
+Label-level presets for analysis: Terminal-Bench for ops labels (`ci-cd`, `build-deploy`, `scaffold`, `deps`); LiveCodeBench for `performance` and algorithmic work.
+
+---
+
+## 10. Patterns and escalation
+
+- **10.1 Solo.** One model in the main loop.
+- **10.2 Strong planner + cheap executor.** An Opus planner **subagent** writes the plan **and the failing tests first**; the Sonnet main loop implements. Wired through context guidance plus `agent.spawn` → Opus.
+- **10.3 Cheap worker + strong advisor.** Sonnet works; the Opus advisor is engaged only by escalation (§10.6).
+- **10.4 Read-only fan-out.** Haiku scouts (Read, Grep, Glob only) per slice; the main loop reduces. `agent.spawn` maps read-only agent types → Haiku.
+- **10.5 Hybrid.** Scouts → Opus planner subagent → Sonnet main → Opus advisor as circuit breaker and final diff review.
+
+### 10.6 Escalation discipline
+- **At most one escalation per task.** After it, the task finishes on the escalated path or hands back to the user. No ladders.
+- **Triggers are execution outcomes only** (never a model's self-confidence; RouterBench: judges must be ≤ ~0.1 error):
+  - two failed test runs (same test command, non-zero exit or failing tests parsed);
+  - the same **normalised error signature** twice (stack-trace top frames plus message, numbers stripped);
+  - three consecutive tool errors;
+  - an irreversible action about to run on a high-risk path. This is a *gate* (an advisor must approve), not an escalation; it doesn't use up the one escalation.
+- **Clean restart.** The stronger model starts fresh, as an advisor or worker subagent. It receives:
+  - the **original task** text;
+  - a **short failure summary** built deterministically from the log: failing tests, error signatures, files touched, diff stat, what was tried in one line each.
+
+  It does **not** receive the weaker model's transcript. This avoids inheriting a wrong frame, and keeps the strong model's context small and cheap.
+- *Consequence:* Claude Code's native server-side advisor reads the conversation, so it is **not** a clean restart. Use it only if the measured cost per success says so (Q5).
+- **Escalation rate is a guard metric** per route (§17).
+
+---
+
+## 11. Policy rules
+
+### 11.1 Route table
+§9.1 is the route table. It is the whole policy surface; there are no per-label rows.
+
+### 11.2 Modifiers (in order; floors only raise)
+1. **Tags.**
+2. **Route state** (`off`/`shadow`/`rolled-back` → no routing for that route: the session's model stays, the badge says `would route` or `rolled back`).
+3. **Unsure** → R1 (Opus).
+4. **Risk floors** (`riskyPaths`).
+5. **Break-even** (§11.3) for any main-model change.
+6. **Local outcomes** (§15.4): may raise a route's model automatically; lowering it only produces a suggestion.
+7. **Main floor** (Sonnet).
+
+### 11.3 Break-even rule for main-model changes
+A change rewrites the conversation into the new model's cache once (spike: about 22k of a 45k context).
 
 ```
-switchCost   ≈ convTokens × cacheWritePrice(new)          # conversation beyond the shared system prefix
+switchCost   ≈ convTokens × cacheWritePrice(new)           # conversation beyond the shared system prefix
 stepSaving   ≈ convTokens × (cacheReadPrice(old) − cacheReadPrice(new))
              + avgOutTokens × (outPrice(old) − outPrice(new))
-expectedSteps by scope: XS 3 · S 8 · M 20 · L 50        # tuned by the outcome log
-switch only if  stepSaving × expectedSteps > 1.5 × switchCost
+expectedSteps(route, scope): taken from the transcript data (§16), not guessed
+change only if  stepSaving × expectedSteps > 1.5 × switchCost
 ```
 
-- **Worked example:** 50k-token conversation, Opus→Sonnet with a 1h-TTL write.
+- **Worked example:** 50k-token conversation, Opus→Sonnet, 1h-TTL write.
   - switchCost ≈ 50k × $4/M = $0.20.
-  - stepSaving ≈ 50k × $0.10/M + 500 × $10/M ≈ $0.01.
-  - Break-even ≈ 20 steps; with the 1.5 margin, ≈ 30 steps.
-  - So **a small task in a long conversation stays on the current model.** The selector then:
-    1. lowers effort, if `effort: auto`;
-    2. pushes reading into Haiku subagents;
-    3. offers "start this task fresh?", meaning `/clear` or a new session (`↻ fresh` in the badge, never automatic).
-- **Short conversations** (under ~10k tokens beyond the system prefix) switch freely: the rewrite is cents.
-- Prices on a **Max plan** are a proxy for plan usage; the real weighting is not published (Q2).
+  - stepSaving ≈ $0.01.
+  - So it needs at least 30 steps. **A small task in a long conversation stays on the current model**; the selector delegates reading to Haiku and suggests starting fresh.
+- **Fresh or short contexts** (under ~10k tokens beyond the prefix) change freely.
+- Prices are a proxy for Max plan usage (Q2).
+
+### 11.4 Effort before model, conditionally (decided by step 0)
+- The API reference says a top-level effort change mid-conversation invalidates the messages cache, unless a per-message effort is used. It is unknown whether Claude Code's `turn.step` effort uses the per-message form on the user's models.
+- **Step 0 measures it:** same session, same model, alternate `#effort` across turns, compare `cache_read_input_tokens`.
+  - **Branch A (the cache survives):** effort is the **first lever**. For short tasks in long contexts, lower effort per route instead of switching model; the effort column joins the route table.
+  - **Branch B (the cache breaks):** effort is **fixed per task**, decided only at task start and only when the break-even rule allows it, treated exactly like a model change. Otherwise the session's effort (`high`) stays.
+- Until step 0 runs, the spec assumes **Branch B**.
 
 ---
 
-## 11. Recommendation format
-One structure, produced by the core, rendered three ways: the badge, context for the model, and a JSON log row.
+## 12. Recommendation format
 
 ```yaml
-task: { id: t_8f2c, label: bug-unknown, scope: M, risk: med, clarity: partial,
-        confidence: 0.82, classifiedBy: rules }        # rules | haiku | tag | default
+policy: 0.3.1+a1b2c3
+task:  { id: t_8f2c, label: bug-unknown, scope: M, risk: med, clarity: partial }
+route: { id: R4, confidence: 0.82, by: rules, state: enabled }   # by: rules | haiku | probe | tag | default
 pattern: worker-advisor
-executor: { harness: claude-code, model: sonnet, effort: high }   # effort omitted when fixed
+executor: { harness: claude-code, model: sonnet, effort: null }   # null = session effort (Branch B default)
 subagents: { scouts: haiku, planner: null }
-advisor:   { model: opus, trigger: "2 failed test runs or repeated error" }
-free:      { option: null, blocked: "external.allowed is false" }  # or { harness: opencode, model: <catalog id>, why }
-stepUp:    "after advisor consult if root cause still unknown → Opus main at next boundary"
-switch:    { from: opus, to: sonnet, breakEven: "ok: est. 20 steps × $0.012 > 1.5 × $0.09" }
-basis:     { preset: swe-bench-pro, evidence: direct, local: "sonnet bug-unknown: 14/17 kept (n=17)" }
-why:       "stack trace + no file named + 6 files in diff → bug-unknown/M"
+advisor:   { model: opus, trigger: "2 failed test runs | repeated error | 3 tool errors", escalationsLeft: 1 }
+free:      { option: null, blocked: "external.allowed is false" }
+stepUp:    "one clean-restart escalation to Opus advisor with failure summary"
+switch:    { from: opus, to: sonnet, breakEven: "ok: 8k-token context" }
+basis:     { prior: swe-bench-pro (direct), local: "R4 sonnet: 14/17 succeeded, $0.41/success vs opus $0.63" }
+why:       "stack trace + no file named + 6 files in diff → bug-unknown/M → R4"
 ```
 
-**Badge** (one line, `AbovePrompt`; also `$.ui.status`):
-`→ Sonnet · bug (cause unknown) · M/med · advisor Opus after 2 fails · ↓ from Opus (break-even ok)`
-- Shadow mode prefixes `would route`.
-- Manual mode shows `manual`.
-- Unsure shows `→ Opus · unsure (0.55)`.
-
-**Context to the model** (short, every task start): the model it runs on, the pattern's next step, the advisor trigger, and "the user sees this in a badge".
+- **Badge:** `→ Sonnet · R4 multi-file/unclear · bug (cause unknown) · advisor Opus on failure · ↓ from Opus (fresh context)`
+- Shadow mode shows `would route`. Other prefixes: `manual`, `rolled back`, `unsure → Opus`.
 
 ---
 
-## 12. Outcome log
+## 13. Success metric, baselines and go/no-go
 
-### 12.1 Storage
-- **SQLite** at `~/.sp-ai-workflow/outcomes.db`: per user, never in the repo.
-- The mod can't load SQLite itself (no Node). It appends **JSONL** to `~/.sp-ai-workflow/spool/<date>.jsonl` via `$.fs`, and the core CLI (`spw outcomes ingest`, using Node's built-in `node:sqlite`) loads it.
-- Ingest runs on demand and at `session.start` through `$.process`, if permitted. Whether `$.fs` may write there is checked in build step 0.
+### 13.1 Cost per successful task
+- `costPerSuccess(policy, route) = Σ cost of every task in the route / number of successful tasks`
+- **Cost counts the whole trajectory:**
+  - all main and subagent steps;
+  - advisor and escalation;
+  - the Haiku classifier calls;
+  - the cache writes caused by switches;
+  - **redo turns** (the user rejects or asks again within the task).
+- A cheap attempt that fails is pure loss.
+- **Success:**
+  - the task's tests pass, where tests exist;
+  - **and** the change is kept (§15.4: not reverted or discarded within 24 h);
+  - **and** no user redo override.
+- Tasks with no tests and no edits (R2) succeed when the user doesn't re-ask the same question.
 
-### 12.2 Schema (v1)
+### 13.2 Three fixed baselines
+1. **always-Opus**: today.
+2. **`opusplan`**: Claude Code's built-in Opus-for-planning, Sonnet-for-execution alias.
+3. **always-Sonnet**.
+
+Every policy version is evaluated against all three, per route and overall, with per-segment breakdowns (route × label × repo).
+
+### 13.3 Go/no-go
+- **Offline:** on the **held-out** split, the counterfactual cost per success (§16.4) of the selector must beat all three baselines, with the success rate not below always-Opus beyond the confidence interval.
+- **Shadow:** over the shadow period, the selector's *would-route* decisions, re-costed against what actually ran, must agree.
+- **If either fails, routing stays off.** The plugin may still ship:
+  - shadow mode;
+  - the badge;
+  - the fresh-context suggestion;
+  - Haiku scouts for R2, only if R2 alone passes its own go/no-go.
+
+---
+
+## 14. Rollout (LaunchDarkly-style)
+Stages:
+1. **Off.**
+2. **Shadow, all routes:** at least 2 weeks, or until each route has n ≥ 30 tasks.
+3. **Enable one route at a time**, starting with the lowest-risk saving: **R2 read-only (Haiku scouts)**, then R3, R5, R4. **R1 stays on Opus.**
+4. Each route runs on its own guard limits (below) for n ≥ 30 tasks before the next route is enabled.
+
+Guards and rollback are specified in §17; the policy version is on every log row.
+
+---
+
+## 15. Outcome log (one schema for logs and eval cases)
+
+### 15.1 Storage
+- **SQLite** at `~/.sp-ai-workflow/outcomes.db`, per user, never in the repo.
+- The mod appends JSONL to `~/.sp-ai-workflow/spool/` via `$.fs`. The CLI (`spw ingest`, using `node:sqlite`) loads it, on demand and at `session.start` through `$.process` if permitted (checked in step 0).
+
+### 15.2 One schema: a log row *is* an eval case
+The transcript miner (§16), the live adapter and the eval harness all write the same `task_case` shape, so a live failure becomes a test case with one command (`spw eval export --failures`).
+
 ```sql
-tasks(id PK, session_id, repo_id, started_at, ended_at, label, scope, risk, clarity,
-      confidence, classified_by, pattern, main_model, advisor_model, effort, mode,
-      override_tag, recommendation_json)
-steps(task_id, turn_id, agent_id, idx, model, effort, input_tokens, output_tokens,
-      cache_read, cache_write_5m, cache_write_1h, stop_reason, ts)          -- from turn.step results
-events(task_id, kind, detail, ts)  -- test_run | test_fail | test_pass | retry | advisor_call |
-                                   -- escalation | switch | user_override | reclassified
-outcomes(task_id PK, tests_passed, retries, kept, kept_checked_at, files_changed,
-         lines_added, lines_removed, commit_sha, user_rating)
+task_case(id PK, source,               -- live | transcript | fixture
+  policy_version, session_id, repo_id, started_at, ended_at,
+  prompt_hash, prompt_excerpt,          -- excerpt only with logPrompts opt-in
+  features_json,                        -- rule features, repo signals, probe signals
+  label, scope, risk, clarity, route, route_by, confidence,
+  decision_json,                        -- the Recommendation
+  gold_label, gold_route, gold_by,      -- human or correction labels (§15.3)
+  outcome_success, tests_passed, kept, redo_count, escalated, escalation_reason,
+  cost_usd_list, tokens_json)           -- whole trajectory
+step(case_id, turn_id, agent_id, idx, model, effort, input_tokens, output_tokens,
+     cache_read, cache_write_5m, cache_write_1h, stop_reason, ts)
+event(case_id, kind, detail, ts)        -- test_run | test_fail | tool_error | error_sig |
+                                        -- reclassified | escalation | switch | override | rollback
 ```
-`repo_id` is a hash of the repo root path and remote URL. No prompt text is stored by default; a `logPrompts: true` opt-in stores the first 200 characters.
 
-### 12.3 "Kept", and why local results win
-- **Kept detection:** at task end, record the diff fingerprint (files and hunk hashes) and HEAD. At the next session start, or on `spw outcomes check`, classify it:
-  - `kept`: committed and still present after 24 h.
-  - `reverted`: reverted commit, or files restored.
-  - `discarded`: uncommitted and gone.
+### 15.3 Overrides are labels
+- A `#opus`, `#sonnet` or `#haiku` tag, or a `#manual` on a routed task, writes `gold_route` with `gold_by: user-override`.
+- These corrections join the tuning set at the next policy revision.
+- The override rate is a guard metric.
+
+### 15.4 Kept detection and local priors
+- **Kept detection:** the diff fingerprint and HEAD are recorded at task end and checked at the next session or by `spw check`:
+  - `kept`: committed and still present after 24 h;
+  - `reverted`;
+  - `discarded`;
   - `unknown`.
-- **Weighting:** each model × type cell has `score = prior(benchmark) × k/(n+k) + localKeptRate × n/(n+k)` with `k = 20`. After ~20 tasks of a type, local evidence dominates.
-- The badge's `basis.local` shows it. A local score may **raise** a model automatically; **lowering** one only produces a suggestion the user accepts once per type.
+- **Local priors:** each route × model cell has `score = prior(benchmark) × k/(n+k) + localSuccess × n/(n+k)`, with `k = 20`.
+  - A local result may **raise** a route's model automatically.
+  - **Lowering** it requires a new policy version that passes the go/no-go.
 
 ---
 
-## 13. Baseline: estimating savings from past transcripts (plan only; not run)
+## 16. Data before rules: transcript mining and the labelled set (build step 1)
+- **Scope:** `~/.claude/projects/**/*.jsonl` on this Mac only, **read-only** (user-approved).
+- **Location:** everything derived stays in `~/.sp-ai-workflow/dataset/`. It is never committed and never sent anywhere.
+- **Model calls:** none in 16.1–16.3 beyond what labelling needs (16.3).
 
-- **Scope:** `~/.claude/projects/**/*.jsonl` on this Mac only, **read-only** (user-approved). Output stays local in `~/.sp-ai-workflow/baseline/`, never in the repo, never sent anywhere.
-- **Steps:**
-  1. **Inventory.** Count sessions per project, date range and models used. Assistant messages carry `message.model` and `usage`; the spike confirmed this in stream-json, and the same fields are in transcripts.
-  2. **Segment into tasks** with the same boundary rules (§5), rules only.
-  3. **Classify each task** with the rules classifier only (no Haiku calls). Report the share labelled `unsure`. That share doubles as a classifier coverage test.
-  4. **Actual cost per task** from recorded usage × list prices (catalog), split by main and subagents, plus cache reads and writes.
-  5. **Counterfactual cost** under the selector's decision: same token counts repriced for the chosen models, plus the break-even rewrite cost at each simulated switch, plus estimated scout savings (subagent reads repriced at Haiku).
-  6. **Report:**
-     - savings ranges by type and project;
-     - the top 10 task kinds by Opus spend that rules would have routed lower;
-     - the switch count avoided by the break-even rule;
-     - caveats: the counterfactual assumes equal token counts and success, cheaper models may take more steps, and the Max plan weighting is unknown.
-- **Privacy:** prompts are processed in memory; the report holds labels, counts and costs only, with no prompt text unless the user asks for samples.
-- **Optional, needs approval:** a Haiku pass on a 50-task sample, to measure rules-vs-Haiku agreement. It costs plan usage and sends excerpts to Anthropic, which they already processed once.
+### 16.1 Usage report: where today's Opus usage goes
+Per project and overall:
+- **reading vs editing:** steps whose tool calls are Read/Grep/Glob/LS-style vs Edit/Write/Bash-that-modifies, share of tokens;
+- **cache hit rate:** `cache_read / (input + cache_read + cache_write)`;
+- **turns and steps per task;**
+- **context size at task start**, as a distribution. This tells how often the break-even rule would even allow a switch;
+- **subagent share**, model mix, and effort if recorded;
+- **retries and redo patterns.**
+
+This report decides how much each v1 lever (scouts, fresh contexts, effort, switching) can possibly save, before any rule exists.
+
+### 16.2 Task segmentation
+- Apply the §6 boundary rules to each session.
+- Store segments as `task_case` rows with `source: transcript`.
+- Boundary errors found in review become labelled boundary cases.
+
+### 16.3 Labelled set of 100–150 tasks
+- **Sampling:** stratified by project, month and rough size, so no single repo dominates.
+- **Claude proposes** `label`, `scope`, `risk`, `clarity`, `route`, a **success** judgment and the boundary. It is given the task's prompts and tool and outcome summary, run in this Claude Code session or a subagent, within a stated quota budget (Q7).
+- **The user reviews a sample:** at least 30 tasks, plus every case where Claude marked low confidence. Agreement is reported. If agreement on route is under 85%, the guide is revised and that sample re-labelled.
+- **Split:** about 70% tuning and 30% **held-out**, fixed by hash, so the held-out set never changes and is never tuned on.
+
+### 16.4 Counterfactual evaluator
+For each policy (the three baselines and each candidate):
+- re-cost each task's recorded token trajectory at the chosen models' prices, plus switch rewrite costs and scout repricing;
+- **estimate success** for model choices that differ from what ran, using per-route success priors:
+  - from local live data once it exists;
+  - before that, from benchmark priors with wide intervals;
+- report cost per success with intervals.
+
+**Caveat, stated in every report:** the offline counterfactual can't observe whether a cheaper model would have succeeded on a given task. That is why the go/no-go also needs shadow data, and optionally a small live head-to-head (§21, quota-gated).
 
 ---
 
-## 14. Executor guide: models outside Claude (recommend only)
+## 17. Guards and rollback
+- **Per enabled route, independent limits**, each judged against that route's **shadow-period baseline** with a minimum sample (n ≥ 30; judged on a rolling window):
 
-The selector **only decides**. When a free or external model fits and the gates allow it, the recommendation's `free` field names one. **Running it is the future sub-agent spawning block's job.**
+  | Guard | Breach when |
+  |---|---|
+  | Cost per success | > baseline + 5% |
+  | Success (pass) rate | < baseline − 3 pp (outside the CI) |
+  | Escalation rate | > 25% of the route's tasks |
+  | User-override rate | > 10% of the route's tasks |
 
-### 14.1 Executors (planned; none in use yet; command flags to be verified when that block is built)
+  Thresholds are defaults (Q8).
+- **Automatic rollback:** a breach on any guard flips that route's state to `rolled-back` in `~/.sp-ai-workflow/route-state.yaml`.
+  - The route goes to always-Opus at the next task boundary, never mid-task.
+  - A `rollback` event is logged with the guard values.
+  - The badge shows `rolled back` once.
+- **Re-enabling** needs a new policy version that passes the go/no-go.
+- The guard job runs in `spw ingest` (at session start and on demand).
+- **Per-segment breakdowns** (route × label × repo) are part of every guard report, so a failure in one repo or label is visible even if the route as a whole passes.
+
+---
+
+## 18. Model catalog
+- **`catalog/models.yaml`**, curated. Per model:
+  - id, provider, harnesses, tier;
+  - prices (in, out, cache read, cache write), context, effort levels;
+  - `free` flag, data-policy note;
+  - benchmark scores `{ value, date, source_url }`;
+  - `last_reviewed`.
+- **Seed entries:** Claude Opus 5.5 ($4/$20), Sonnet 5.5 ($2/$10), Haiku 5.5 ($0.10/$0.50), and Fable 5.2 ($8/$40, catalogued but not routed in v1: Q4). Prices come from the claude-api reference, cached 2026-11-03.
+- **`scripts/propose-catalog-updates.ts`** reads the OpenRouter models API and writes `catalog/proposals/<date>.yaml` for review; it never edits the catalog itself.
+
+---
+
+## 19. Executor guide: models outside Claude (recommend only)
+Unchanged from r1, except that external options are evaluated per **route**, not per label.
+
+### 19.1 Executors (planned; none in use; command flags verified when the spawning block is built)
 
 | Executor | What it is | How the spawning block would call it | Notes |
 |---|---|---|---|
-| **OpenRouter** | One API across many providers and models, some offered free (`:free` variants) with tighter rate limits | Its OpenAI-compatible chat endpoint; models from `/api/v1/models` | Per-provider data policies differ; prefer routing that excludes providers which train on or retain prompts. Free tiers are rate-limited and may log prompts. |
-| **OpenCode** | Open-source terminal coding agent, multi-provider | Its non-interactive run mode in a worktree, model set per run | Natural first external harness: it reads the same repo and can use OpenRouter. |
-| **Kilo Code** | Open-source coding agent (VS Code extension, plus CLI), multi-provider | Its CLI or extension task API | Overlaps with OpenCode; pick one first (Q9). |
+| **OpenRouter** | One API across many providers and models; some free (`:free`), rate-limited | Its OpenAI-compatible chat endpoint; models from `/api/v1/models` | Provider data policies differ; prefer routing that excludes providers which train on or retain prompts. |
+| **OpenCode** | Open-source terminal coding agent, multi-provider | Its non-interactive run mode in a worktree | A natural first external harness. |
+| **Kilo Code** | Open-source coding agent (VS Code extension, plus CLI) | Its CLI or task API | Overlaps with OpenCode. |
 | **Codex** | OpenAI's coding agent CLI | Its non-interactive exec mode | Needs an OpenAI account; not free. |
 
-**Good candidates for free or external models:** `docs`, `scaffold`, `typo-rename` (multi-file), `test-unit`, `explore` on public repos, `migration-language` batches. **Never:** `review-security`, `incident`, `data-db` writes, `migration-data`, anything on a risky path.
+- **Candidate routes:** R3 mechanical-bulk and R5 routine-edit on non-risky paths; R2 on public repos.
+- **Never:** R1, and anything on a risky path.
 
-### 14.2 Gates (all must pass, checked by the core; the badge explains a block)
-1. **Repo not sensitive:** `sensitive: true` in the repo config, or listed in the user-level `sensitiveRepos` → never, no override.
-2. **Approved once per repo:** stored in `~/.sp-ai-workflow/approvals.yaml` (repo_id, date, executor list). Asked the first time a free option would be recommended for this repo, through an `AskUserQuestion`-style prompt from the mod (`$.ui.ask`), never silently.
-3. **Secret scan of the exact payload** (prompt, file contents, diffs) before it leaves the machine:
-   - built-in rules for common key formats, private keys, `.env`-style assignments and high-entropy strings;
-   - plus `gitleaks` if installed.
-   - **Any hit blocks the send** and lists file and line (values masked). There is no "send anyway"; the user removes the secret or marks a fixture path as allowed in config.
+### 19.2 Gates (all must pass)
+1. **Repo not sensitive**, by repo config or the user-level list. Never overridden.
+2. **Approved once per repo** (`~/.sp-ai-workflow/approvals.yaml`), asked through `$.ui.ask`, never silently.
+3. **Secret scan of the exact payload** (built-in rules plus `gitleaks` if installed). **Any hit blocks the send**, listing file and line with values masked. There is no "send anyway".
 
 ---
 
-## 15. Model catalog
-
-- **`catalog/models.yaml`**, curated and reviewed by a human. Per model:
-  - id, provider, harnesses that can run it, tier;
-  - prices (input, output, cache read, cache write), context window, effort levels;
-  - `free` flag; data-policy note;
-  - benchmark scores `{ value, date, source_url }` per preset in §8;
-  - `last_reviewed`.
-- **Seed entries:** Claude Opus 5.5, Sonnet 5.5, Haiku 5.5, and Fable 5.2 ($8/$40, most capable widely released; Q4), with prices from the claude-api reference (cached 2026-11-03). External entries are added only after review.
-- **`scripts/propose-catalog-updates.ts`:**
-  - fetches the OpenRouter models API;
-  - diffs it against the catalog (new models, price changes, removed models, context changes);
-  - writes `catalog/proposals/<date>.yaml` and a short summary for review.
-  - It **never edits `models.yaml` itself**. Benchmark scores are added by hand with a source URL (scraping them is a later option).
-
----
-
-## 16. Repo layout (TypeScript monorepo, pnpm workspaces)
+## 20. Repo layout (TypeScript monorepo, pnpm workspaces)
 
 ```
 SP-AI-Workflow/
 ├─ .claude-plugin/marketplace.json      # one marketplace; one entry per block plugin
+├─ policy/model-selector.policy.yaml    # versioned routing policy (§5.2)
 ├─ packages/
 │  ├─ core/            @sp-ai-workflow/core            config + schema, repo signals, secret scan,
-│  │                                                   spool writer, shared types, ports
-│  ├─ model-selector/  @sp-ai-workflow/model-selector  classifier, rules, decision table, break-even,
-│  │                                                   boundary detection, recommendation (pure)
-│  └─ cli/             @sp-ai-workflow/cli  (bin: spw) outcomes ingest/check, baseline, catalog propose,
-│                                                      `spw explain "<prompt>"` (dry-run a decision)
-├─ plugins/
-│  └─ model-selector/                                  # Claude Code adapter (the mod)
-│     ├─ .claude-plugin/plugin.json
-│     ├─ hooks/hooks.json  hooks/register.tsx          # imports the bundled core (esbuild output)
-│     ├─ types/index.d.ts                              # $.state contract
-│     └─ hooks/*.test.tsx                              # claude plugin test
+│  │                                                   task_case schema, spool writer, ports
+│  ├─ model-selector/  @sp-ai-workflow/model-selector  labels, routes, classifier, probe, escalation
+│  │                                                   controller, break-even, recommendation (pure)
+│  ├─ eval/            @sp-ai-workflow/eval            transcript miner, segmenter, labelling tool,
+│  │                                                   counterfactual evaluator, guards, reports
+│  └─ cli/             @sp-ai-workflow/cli  (bin: spw) mine · label · eval · ingest · check · explain
+├─ plugins/model-selector/               # Claude Code adapter (the mod), bundled core in hooks/vendor/
 ├─ catalog/models.yaml  catalog/proposals/
-├─ rules/*.yaml                                        # classifier rules as data
-├─ schema/sp-ai-workflow.schema.json                   # config JSON Schema
+├─ rules/*.yaml                          # derived from the tuning split
+├─ fixtures/                             # synthetic tasks and transcripts for tests (no user data)
+├─ schema/sp-ai-workflow.schema.json
 ├─ docs/model-selector/{SPEC,ROUTING-SPIKE}.md
-├─ spikes/routing/                                     # throwaway; deleted after build step 6
-└─ LICENSE (MIT, pending confirmation) · README.md
+├─ spikes/routing/                       # throwaway; removed once step 0 is closed
+└─ LICENSE (MIT, pending) · README.md
 ```
 
-- Future blocks add `packages/<block>` and `plugins/<block>`. The marketplace lists each plugin separately, so each installs on its own.
-- Mods can only import files inside their plugin folder. So the build bundles `packages/*` into `plugins/<block>/hooks/vendor/*.js`, and the bundle is committed so installs work from git (verified in build step 0).
+- The labelled dataset and outcome DB **never live in the repo** (`~/.sp-ai-workflow/`).
+- Future blocks add `packages/<block>` and `plugins/<block>`; the marketplace lists each separately.
 
 ---
 
-## 17. Test plan
+## 21. Test plan
 
 | Layer | What | How |
 |---|---|---|
-| Classifier | Type agreement ≥ 85%; scope, risk and clarity agreement ≥ 80%; `unsure` share < 15% | Labelled corpus of ~150 prompts (synthetic, plus a user-approved sample from the baseline kept outside the repo), vitest |
-| Decision table | Every type × risk × clarity combination yields a valid recommendation; floors and modifiers hold | Property tests, plus snapshot of the full table |
-| Boundaries | Follow-ups inherit; new tasks split; ambiguous → continue | Scripted conversations, vitest |
-| Break-even | Known inputs → known decisions | Unit tests with the worked example |
-| Gates | Sensitive blocks, approval required once, secrets block (fake fixture keys only) | Unit tests |
-| Adapter | Tags stripped; context added; model and effort set on **every** step of a task, main and subagent; no change mid-task; agent types mapped; badge on 4 surfaces; shadow mode routes nothing | `claude plugin test` (as in the spike) |
-| End-to-end | Fixture repo; ~6 scripted headless tasks; check `usage.model` per request | `claude -p --plugin-dir`, **budget-capped** and run only on request (the account was at 91% of its weekly limit during the spike) |
-| Live | Badge in desktop Code tab, VS Code, terminal | Manual checklist, about 10 min |
-| Rollout | Shadow week: compare the selector's choice with what actually ran, and outcomes | Outcome log report |
+| Mining and segmentation | Parses the transcript format versions present; boundary agreement with the reviewed sample ≥ 85% | Synthetic fixture transcripts in repo; reviewed real sample locally |
+| Labelling | Claude-vs-user agreement on route ≥ 85% on the reviewed sample | `spw label review` report |
+| Classifier | **Held-out** route accuracy, and *cost per success* vs the three baselines; rules vs trained classifier | `spw eval` on the fixed split |
+| Probe | The re-evaluation improves held-out route accuracy and doesn't raise cost per success | Same split, probe features on and off |
+| Escalation | ≤ 1 per task; triggers only from execution events; the restart payload holds no transcript | Unit tests on synthetic event streams |
+| Break-even, effort branch | Known inputs → known decisions, both branches | Unit tests |
+| Guards and rollback | A breach flips route state; the flip takes effect at the boundary only | Unit tests, plus a simulated guard run on fixtures |
+| Gates | Sensitive repo, approval, secret block (fake fixture keys only) | Unit tests |
+| Adapter | Tags; context; model and effort set every step; no mid-task change except the probe while small; route states honoured; badge on 4 surfaces; shadow routes nothing | `claude plugin test` |
+| Live head-to-head (optional) | Sonnet vs Opus on fixture tasks per route | **Only with a stated quota budget and the user's approval** (Q7) |
 
 ---
 
-## 18. Build order
-0. **Close the spike gaps:**
-   - bundled core imports in the mod runtime;
-   - YAML parse in the mod runtime;
-   - `$.fs` write to `~/.sp-ai-workflow`;
-   - `$.process` for ingest;
-   - live badge (desktop and IDE);
-   - cache cost of a mid-session effort change.
-1. **Monorepo skeleton:** pnpm, tsconfig, vitest, esbuild bundle step, marketplace file, MIT license (after confirmation).
-2. **`core`:** config loader, schema, repo signals, secret scanner, spool writer.
-3. **`model-selector` core:** types, rules classifier, decision table, modifiers, break-even, boundaries, recommendation; `spw explain`.
-4. **Adapter in shadow mode:** classify, badge, context, spool log. Use it for a week.
-5. **Outcome ingest and kept detection;** shadow report.
-6. **Baseline script** (run after approval) → savings estimate → decide whether to turn routing on.
-7. **Routing on:** `turn.step` and `agent.spawn`, tags, floors, risky paths, break-even. `effort: auto` behind the flag.
-8. **Patterns:** planner and advisor subagent types, test-failure trigger, final-review hook.
-9. **Catalog** and the update-proposal script.
-10. **External recommendations and gates** (recommend only); README; release `v0.1.0` to the private repo once the user approves creating it.
+## 22. Build order
+0. **Close the spike gaps** (≈ 4–6 short live turns, budget stated before running):
+   - the effort cache test, which decides between §11.4 Branch A and B;
+   - the live badge in desktop and IDE;
+   - bundled imports, YAML parsing, `$.fs` writes and `$.process` in the mod runtime;
+   - the `opusplan` alias available as a baseline.
+1. **Data before rules:**
+   - monorepo skeleton and the `task_case` schema;
+   - transcript miner, then the **usage report** (§16.1);
+   - segmenter;
+   - labelling tool, then the labelled set (Claude proposes, the user reviews) and the fixed tuning/held-out split.
+2. **Evaluator and baselines:** the counterfactual evaluator; always-Opus, `opusplan` and always-Sonnet costed on the tuning set; the routes and the label→route map tuned on data; break-even `expectedSteps` from data.
+3. **Classifier:** rules derived on tuning, Haiku fallback, probe features; then the **offline go/no-go on held-out**. Compare a trained classifier if time allows.
+4. **Adapter in shadow mode:**
+   - classify, probe, badge, context;
+   - spool and `spw ingest`;
+   - kept detection;
+   - policy versioning and route states.
+5. **Shadow period:** ≥ 2 weeks or n ≥ 30 per route, then the **shadow go/no-go**.
+6. **Enable R2 (Haiku scouts) only**, with guards and automatic rollback. Then R3 → R5 → R4, one at a time, each after n ≥ 30 within its guards.
+7. **Patterns:** planner subagent and clean-restart escalation controller, for R4.
+8. **Catalog** and the update-proposal script.
+9. **External recommendations and gates** (recommend only).
+10. **Packaging:** marketplace, README, MIT license (once confirmed), private repo release (once approved).
+
+If step 3's offline go/no-go fails, stop after step 4. Shadow, badge and the fresh-context hint ship; routing stays off.
 
 ---
 
-## 19. Risks
-- **Hidden model.** `/model` still says Opus while Sonnet runs, and the model itself believes it is Opus. Mitigations: the badge, context injection, and `mode: shadow` as the default for new repos.
-- **Mod API is early access** and may change between Claude Code releases. Mitigations: pin the tested CLI version range in the plugin README; a smoke test in CI with `claude plugin test`.
-- **Misclassification costs quality.** Mitigations: floors, unsure → Opus, advisor triggers, and local outcomes that can only *raise* automatically.
-- **Plan usage.** The Haiku fallback and end-to-end tests spend plan usage; both are bounded and logged.
+## 23. Risks
+- **Hidden model.** `/model` says Opus while Sonnet runs, and the model believes it is Opus. Mitigations: badge, context, shadow first.
+- **Early-access mod API.** Pin the tested CLI version range; a `claude plugin test` smoke test in CI.
+- **Counterfactual blind spot.** Offline replay can't see the success of an alternative model. Mitigations: shadow go/no-go, guards, rollback, optional quota-budgeted head-to-head.
+- **Label noise.** Claude-proposed labels can be wrong. Mitigations: user-reviewed sample, agreement threshold, overrides as corrections.
+- **Quota.** The account was at **91% of its weekly limit** during the spike. Validation is offline-first; every live run states its budget and waits for approval.
 
 ---
 
-## 20. Open questions (need the user's answers)
-1. **Effort:** keep `fixed` (high) as the default, or adopt `effort: auto` after the step-0 cache measurement? *Recommendation:* fixed for v0.1, auto behind the flag, revisit with shadow data.
-2. **Max plan weighting:** is plan usage weighted like API prices (Opus = 2× Sonnet)? Unknown; it affects the break-even and the savings estimate. Any data the user has from `/usage` observations helps.
-3. **`#haiku` in the main loop:** allow it on a user's explicit tag (default off), or never?
-4. **Fable 5.2** ($8/$40, above Opus) for `architecture`, `review-security` or `incident` at high risk? *Recommendation:* not in v0.1; add it to the catalog only.
-5. **Licence:** MIT, as assumed?
-6. **Native advisor tool:** Claude Code 2.1.330 enables a server-side advisor (Opus 5.5). Should the worker + advisor pattern rely on it when present (cheaper, no subagent), with the subagent as fallback? Needs a small spike.
-7. **Shadow mode as the default** in a repo's first week, even with `mode: auto`?
-8. **Vague prompts:** route to Opus, or have Sonnet ask one clarifying question first?
-9. **First external harness:** OpenCode or Kilo Code?
-10. **GitHub repo:** create the private `srinivasprabhas/SP-AI-Workflow` via the `github-projectacct` SSH alias now, or after v0.1? (Nothing is pushed until you say so.)
-11. **`/clear` suggestion:** is a `↻ fresh` hint in the badge for small new tasks in long conversations welcome, or noise?
+## 24. Open questions (r2)
+
+**Settled by r2 (dropped):**
+- effort default (now decided by the step-0 measurement, §11.4);
+- shadow mode as default (always shadow first, §14);
+- vague prompts (→ R4, or R1 if high-risk).
+
+**Still open:**
+1. **Licence:** MIT, as assumed?
+2. **Max plan weighting:** is plan usage weighted like API prices (Opus = 2× Sonnet)? It affects break-even and cost per success. Any `/usage` observations help.
+3. **`#haiku` in the main loop:** allow it on an explicit tag (`allowHaikuMain`, default off), or never?
+4. **Fable 5.2:** catalogued only in v1, never as router. Ever as an R1 executor?
+5. **Native advisor tool:** it reads the conversation, so it isn't a clean restart. Exclude it, or A/B it against the clean-restart subagent on cost per success?
+6. **GitHub repo:** create private `srinivasprabhas/SP-AI-Workflow` through `github-projectacct` now, or at step 10?
+
+**New:**
+
+7. **Quota budget for live work:** how much weekly quota may steps 0 and 1 use (step-0 checks; Claude proposing labels for 100–150 tasks), and the optional live head-to-head? Run them only after the weekly reset?
+8. **Guard thresholds:** are +5% cost per success, −3 pp success, 25% escalation, 10% override, and n ≥ 30 acceptable starting points?
+9. **Trained classifier features:** cheap features only, or embeddings? If embeddings, a local model (no data leaves the Mac) or an API?
+10. **Who labels:** the user reviews ≥ 30 tasks plus low-confidence ones. Is that the right amount? Any projects to exclude from mining (client work, sensitive repos)?
+11. **Definition of success:** is "tests pass (if any) + kept 24 h + no redo" right? Should a commit be required?
+12. **`/clear` hint:** is a `↻ fresh` hint in the badge for new tasks in long conversations welcome?
+13. **First external harness:** OpenCode or Kilo Code?
