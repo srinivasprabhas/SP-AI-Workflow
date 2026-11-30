@@ -18,7 +18,7 @@
 | 5 | "No mod event can set effort" | **FAILED**: `turn.step` takes `effort` per request, and it works |
 | 6 | A visible per-turn badge | **VERIFIED** in `claude plugin test` on all 4 surfaces; live UI **NOT VERIFIED** |
 | 7a | A model switch costs prompt-cache misses | **VERIFIED**, measured below |
-| 7b | A model switch drops earlier thinking blocks | **NOT VERIFIED** |
+| 7b | A model switch drops earlier thinking blocks | **NOT VERIFIED** by observation; the API reference documents it for Opus→Sonnet, not for Sonnet→Opus |
 
 ## Method
 
@@ -102,7 +102,14 @@
 - **Reading:** a switch re-writes roughly the whole conversation into the new model's cache once. Switching back within the TTL is cheap.
   - The 24,694 read on Sonnet's very first request suggests a shared prefix cached separately (the stable system or tool block). Treat that as observed, not explained.
   - **Rule for the spec:** switch at task boundaries only. A switch "pays for itself" only when the task that follows is long enough that the cheaper model's per-token savings beat one full cache write.
-- **Thinking blocks:** t1 (Opus) produced a thinking block; t2 went to Sonnet. Nothing in the stream or debug log shows whether earlier thinking blocks were sent, stripped or ignored. **NOT VERIFIED.** Keep the earlier assumption (dropped on a switch) as a design constraint until proven otherwise.
+- **Thinking blocks:** t1 (Opus) produced a thinking block; t2 went to Sonnet. Nothing in the stream or debug log shows whether earlier thinking blocks were sent, stripped or ignored. **NOT VERIFIED by observation.**
+  - **The API reference documents it**, in the Claude Code 2.1.330 `claude-api` skill (model table cached 2026-11-03). Thinking blocks are tied to the model that wrote them. The API silently drops, unbilled, any block the current model can't read.
+    - Opus 5.5's blocks are read only by Fable/Mythos 5.2 (and on the Claude API, 5.1).
+    - Sonnet 5.5's blocks are read by Opus 5.5.
+    - So **Opus → Sonnet loses the earlier reasoning; Sonnet → Opus keeps it.** That asymmetry favours "start cheap, step up" over "start strong, step down" *within* a conversation.
+  - **Effort changes can also cost cache.** The same reference says a mid-conversation top-level effort change invalidates the messages cache, unless a per-message effort is used. The `turn.step` docs say Claude Code sends per-message effort only on models and settings that support it (`CLAUDE_CODE_MODEL_CAPABILITIES=per_turn_effort`).
+    - My effort runs used fresh sessions, so this was **not measured**.
+    - Treat an effort change like a model change: only at a task boundary.
 
 ### Other things the spike surfaced
 - **A server-side advisor tool exists in this build.** The debug log shows `[AdvisorTool] Server-side tool enabled with claude-opus-5-5 as the advisor model`, and the types list `advisor` under `TurnStepResult.serverToolUses`. Hooks can read its calls but cannot refuse or rewrite them.
@@ -118,4 +125,5 @@
    ```
    then type `#route=sonnet say hi`. Expect the dim `→ sonnet · routed by spike · no tag` row above the prompt and the status line.
 2. **Desktop Code tab and IDE.** Load the mod via `CLAUDE_CODE_PLUGIN_DIRS` in `~/.claude/settings.json` `env`, and confirm the badge draws there.
-3. **Thinking-block handling across a switch.** Needs request-body capture (for example a local proxy via `ANTHROPIC_BASE_URL`), or an answer from the Claude Code team.
+3. **Thinking-block handling across a switch.** Confirm the documented behaviour with request-body capture (for example a local proxy via `ANTHROPIC_BASE_URL`).
+4. **Cache cost of an effort change mid-session.** Run two turns on the same model with different `#effort` and compare `cache_read_input_tokens`.
