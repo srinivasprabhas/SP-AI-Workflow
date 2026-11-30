@@ -1,0 +1,6 @@
+{
+  "name": "routing-spike",
+  "version": "0.1.0",
+  "description": "Throwaway spike: prove which mod events can route models, set effort and draw a badge.",
+  "types": "./types/index.d.ts"
+}
