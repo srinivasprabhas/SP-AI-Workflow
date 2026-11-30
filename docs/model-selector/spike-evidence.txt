@@ -1,0 +1,92 @@
+# Routing spike evidence (claude -p --output-format stream-json, Claude Code 2.1.330, 2026-11-30)
+# Produced by scratchpad summ.py from stream-json; ui_log lines are the spike mod's own logs.
+
+## t1: turn 1, Opus, no tag
+UI_LOG SPIKE prompt.submit seen chars=71 plan={"classify":false} sessionModel=claude-opus-5-5
+UI_STATUS → claude-opus-5-5 · unchanged
+INIT model claude-opus-5-5
+ASSISTANT parent=None model=claude-opus-5-5 blocks=['thinking'] []
+ASSISTANT parent=None model=claude-opus-5-5 blocks=['text'] ['PELICAN-7']
+UI_LOG SPIKE turn.step agent=main idx=0 msgs=13 inModel=claude-opus-5-5 outModel=claude-opus-5-5 inEffort=medium outEffort=medium stop=end_turn usage={"input_tokens":2,"output_tokens":65,"cache_read_input_tokens":24694,"cache_creation_input_tokens":21050,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":21050,"model":"claude-opus-5-5"}
+RESULT PELICAN-7
+MODELUSAGE {"claude-opus-5-5": {"inputTokens": 2, "outputTokens": 65, "cacheReadInputTokens": 24694, "cacheCreationInputTokens": 21050, "costUSD": 0.1746468}}
+UI_LOG SPIKE turn.complete reason=answer sessionModelAfter=claude-opus-5-5
+
+## t2: turn 2 (resumed), #route=sonnet #effort=low
+UI_LOG SPIKE prompt.submit seen chars=108 plan={"classify":false,"route":"sonnet","effort":"low"} sessionModel=claude-opus-5-5
+UI_STATUS → sonnet · spike route
+INIT model claude-opus-5-5
+ASSISTANT parent=None model=claude-sonnet-5-5 blocks=['text'] ['PELICAN-7\nClaude Opus 5.5.']
+UI_LOG SPIKE turn.step agent=main idx=0 msgs=20 inModel=claude-opus-5-5 outModel=sonnet inEffort=medium outEffort=low stop=end_turn usage={"input_tokens":2,"output_tokens":21,"cache_read_input_tokens":24694,"cache_creation_input_tokens":22374,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":22374,"model":"claude-sonnet-5-5"}
+RESULT PELICAN-7
+Claude Opus 5.5.
+MODELUSAGE {"claude-opus-5-5": {"inputTokens": 2, "outputTokens": 65, "cacheReadInputTokens": 24694, "cacheCreationInputTokens": 21050, "costUSD": 0.1746468}, "claude-sonnet-5-5": {"inputTokens": 2, "outputTokens": 21, "cacheReadInputTokens": 24694, "cacheCreationInputTokens": 22374, "costUSD": 0.09217940000000001}}
+UI_LOG SPIKE turn.complete reason=answer sessionModelAfter=claude-opus-5-5
+
+## t3: turn 3 (resumed), no tag
+UI_LOG SPIKE prompt.submit seen chars=80 plan={"classify":false} sessionModel=claude-opus-5-5
+UI_STATUS → claude-opus-5-5 · unchanged
+INIT model claude-opus-5-5
+ASSISTANT parent=None model=claude-opus-5-5 blocks=['text'] ['PELICAN-7, Claude Opus 5.5.']
+UI_LOG SPIKE turn.step agent=main idx=0 msgs=23 inModel=claude-opus-5-5 outModel=claude-opus-5-5 inEffort=medium outEffort=medium stop=end_turn usage={"input_tokens":4,"output_tokens":21,"cache_read_input_tokens":45744,"cache_creation_input_tokens":1477,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":1477,"model":"claude-opus-5-5"}
+RESULT PELICAN-7, Claude Opus 5.5.
+MODELUSAGE {"claude-opus-5-5": {"inputTokens": 6, "outputTokens": 86, "cacheReadInputTokens": 70438, "cacheCreationInputTokens": 22527, "costUSD": 0.1960476}, "claude-sonnet-5-5": {"inputTokens": 2, "outputTokens": 21, "cacheReadInputTokens": 24694, "cacheCreationInputTokens": 22374, "costUSD": 0.09217940000000001}}
+UI_LOG SPIKE turn.complete reason=answer sessionModelAfter=claude-opus-5-5
+
+## t4: #agent=haiku #classify (agent.spawn)
+UI_LOG SPIKE prompt.submit seen chars=190 plan={"classify":true,"agent":"haiku"} sessionModel=claude-opus-5-5
+UI_LOG SPIKE model.complete isAnswered=true text="question" usage={"input_tokens":95,"output_tokens":126,"cache_read_input_tokens":0,"cache_creation_input_tokens":0}
+UI_STATUS → claude-opus-5-5 · unchanged
+INIT model claude-opus-5-5
+ASSISTANT parent=None model=claude-opus-5-5 blocks=['tool_use'] []
+UI_LOG SPIKE agent.spawn type=general-purpose fork=false inModel=- parentModel=claude-opus-5-5 setModel=haiku
+UI_LOG SPIKE turn.step agent=main idx=0 msgs=12 inModel=claude-opus-5-5 outModel=claude-opus-5-5 inEffort=medium outEffort=medium stop=tool_use usage={"input_tokens":2,"output_tokens":236,"cache_read_input_tokens":26841,"cache_creation_input_tokens":13546,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":13546,"model":"claude-opus-5-5"}
+ASSISTANT parent=toolu_018XTUAtXjYmteAUekFMxtPZ model=claude-haiku-5-5 blocks=['tool_use'] []
+UI_LOG SPIKE turn.step agent=ad8fa2790f7447611 idx=0 msgs=10 inModel=claude-haiku-5-5 outModel=claude-haiku-5-5 inEffort=medium outEffort=medium stop=tool_use usage={"input_tokens":2,"output_tokens":278,"cache_read_input_tokens":0,"cache_creation_input_tokens":49586,"ephemeral_5m_input_tokens":49586,"ephemeral_1h_input_tokens":0,"model":"claude-haiku-5-5"}
+UI_LOG SPIKE turn.step agent=ad8fa2790f7447611 idx=1 msgs=18 inModel=claude-haiku-5-5 outModel=claude-haiku-5-5 inEffort=medium outEffort=medium stop=end_turn usage={"input_tokens":2,"output_tokens":110,"cache_read_input_tokens":49586,"cache_creation_input_tokens":15345,"ephemeral_5m_input_tokens":15345,"ephemeral_1h_input_tokens":0,"model":"claude-haiku-5-5"}
+UI_LOG SPIKE turn.complete reason=answer sessionModelAfter=claude-opus-5-5
+ASSISTANT parent=None model=claude-opus-5-5 blocks=['text'] ['hello']
+UI_LOG SPIKE turn.step agent=main idx=1 msgs=17 inModel=claude-opus-5-5 outModel=claude-opus-5-5 inEffort=medium outEffort=medium stop=end_turn usage={"input_tokens":2,"output_tokens":4,"cache_read_input_tokens":40387,"cache_creation_input_tokens":38990,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":38990,"model":"claude-opus-5-5"}
+RESULT hello
+MODELUSAGE {"claude-haiku-5-5": {"inputTokens": 99, "outputTokens": 514, "cacheReadInputTokens": 49586, "cacheCreationInputTokens": 64931, "costUSD": 0.008879135}, "claude-opus-5-5": {"inputTokens": 4, "outputTokens": 240, "cacheReadInputTokens": 67228, "cacheCreationInputTokens": 52536, "costUSD": 0.4385496}}
+UI_LOG SPIKE turn.complete reason=answer sessionModelAfter=claude-opus-5-5
+
+## t5: #subroute=haiku (turn.step on subagent)
+UI_LOG SPIKE prompt.submit seen chars=183 plan={"classify":false,"subroute":"haiku"} sessionModel=claude-opus-5-5
+UI_STATUS → claude-opus-5-5 · unchanged
+INIT model claude-opus-5-5
+ASSISTANT parent=None model=claude-opus-5-5 blocks=['tool_use'] []
+UI_LOG SPIKE agent.spawn type=general-purpose fork=false inModel=- parentModel=claude-opus-5-5 setModel=-
+UI_LOG SPIKE turn.step agent=main idx=0 msgs=12 inModel=claude-opus-5-5 outModel=claude-opus-5-5 inEffort=medium outEffort=medium stop=tool_use usage={"input_tokens":2,"output_tokens":235,"cache_read_input_tokens":27490,"cache_creation_input_tokens":12903,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":12903,"model":"claude-opus-5-5"}
+ASSISTANT parent=toolu_01Bdt8XUNBdYDcLhKAJUuyoq model=claude-haiku-5-5 blocks=['tool_use'] []
+UI_LOG SPIKE turn.step agent=a61737113aebdd1c6 idx=0 msgs=10 inModel=claude-opus-5-5 outModel=haiku inEffort=medium outEffort=medium stop=tool_use usage={"input_tokens":2,"output_tokens":300,"cache_read_input_tokens":20027,"cache_creation_input_tokens":16254,"ephemeral_5m_input_tokens":16254,"ephemeral_1h_input_tokens":0,"model":"claude-haiku-5-5"}
+UI_LOG SPIKE turn.step agent=a61737113aebdd1c6 idx=1 msgs=17 inModel=claude-opus-5-5 outModel=haiku inEffort=medium outEffort=medium stop=end_turn usage={"input_tokens":2,"output_tokens":14,"cache_read_input_tokens":36281,"cache_creation_input_tokens":20255,"ephemeral_5m_input_tokens":20255,"ephemeral_1h_input_tokens":0,"model":"claude-haiku-5-5"}
+UI_LOG SPIKE turn.complete reason=answer sessionModelAfter=claude-opus-5-5
+ASSISTANT parent=None model=claude-opus-5-5 blocks=['text'] ['hello']
+UI_LOG SPIKE turn.step agent=main idx=1 msgs=17 inModel=claude-opus-5-5 outModel=claude-opus-5-5 inEffort=medium outEffort=medium stop=end_turn usage={"input_tokens":2,"output_tokens":4,"cache_read_input_tokens":40393,"cache_creation_input_tokens":22346,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":22346,"model":"claude-opus-5-5"}
+RESULT hello
+MODELUSAGE {"claude-opus-5-5": {"inputTokens": 4, "outputTokens": 239, "cacheReadInputTokens": 67883, "cacheCreationInputTokens": 35249, "costUSD": 0.3003646}, "claude-haiku-5-5": {"inputTokens": 4, "outputTokens": 314, "cacheReadInputTokens": 56308, "cacheCreationInputTokens": 36509, "costUSD": 0.005284105}}
+UI_LOG SPIKE turn.complete reason=answer sessionModelAfter=claude-opus-5-5
+
+## e_low: #effort=low, fresh, no tools
+UI_LOG SPIKE prompt.submit seen chars=115 plan={"classify":false,"effort":"low"} sessionModel=claude-opus-5-5
+UI_STATUS → claude-opus-5-5 · unchanged
+INIT model claude-opus-5-5
+ASSISTANT parent=None model=claude-opus-5-5 blocks=['text'] ['166+71-2*23=191\n\n**191**']
+UI_LOG SPIKE turn.step agent=main idx=0 msgs=8 inModel=claude-opus-5-5 outModel=claude-opus-5-5 inEffort=medium outEffort=low stop=end_turn usage={"input_tokens":2,"output_tokens":15,"cache_read_input_tokens":649,"cache_creation_input_tokens":3064,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":3064,"model":"claude-opus-5-5"}
+RESULT 166+71-2*23=191
+
+**191**
+MODELUSAGE {"claude-opus-5-5": {"inputTokens": 2, "outputTokens": 15, "cacheReadInputTokens": 649, "cacheCreationInputTokens": 3064, "costUSD": 0.024949799999999998}}
+UI_LOG SPIKE turn.complete reason=answer sessionModelAfter=claude-opus-5-5
+
+## e_max: #effort=max, fresh, no tools
+UI_LOG SPIKE prompt.submit seen chars=115 plan={"classify":false,"effort":"max"} sessionModel=claude-opus-5-5
+UI_STATUS → claude-opus-5-5 · unchanged
+INIT model claude-opus-5-5
+ASSISTANT parent=None model=claude-opus-5-5 blocks=['thinking'] []
+ASSISTANT parent=None model=claude-opus-5-5 blocks=['text'] ['191']
+UI_LOG SPIKE turn.step agent=main idx=0 msgs=8 inModel=claude-opus-5-5 outModel=claude-opus-5-5 inEffort=medium outEffort=max stop=end_turn usage={"input_tokens":2,"output_tokens":182,"cache_read_input_tokens":2969,"cache_creation_input_tokens":744,"ephemeral_5m_input_tokens":0,"ephemeral_1h_input_tokens":744,"model":"claude-opus-5-5"}
+RESULT 191
+MODELUSAGE {"claude-opus-5-5": {"inputTokens": 2, "outputTokens": 182, "cacheReadInputTokens": 2969, "cacheCreationInputTokens": 744, "costUSD": 0.0101938}}
+UI_LOG SPIKE turn.complete reason=answer sessionModelAfter=claude-opus-5-5
