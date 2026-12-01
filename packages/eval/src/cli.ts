@@ -7,6 +7,9 @@ import { join, resolve } from 'node:path'
 import { card, reviewSheet, sample, splitOf, validateLabel, type ProposedLabel } from './label.ts'
 import { mine, type MinedTask } from './mine.ts'
 import { renderReport, summarize } from './report.ts'
+import { loadPolicy } from '@sp-ai-workflow/model-selector'
+import type { LabelledTask } from './counterfactual.ts'
+import { renderEval } from './eval-report.ts'
 
 const loadTasks = (dir: string): MinedTask[] =>
   readFileSync(join(dir, 'tasks.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as MinedTask)
@@ -70,6 +73,15 @@ if (cmd === 'mine') {
   const count = (k: (t: (typeof labelled)[number]) => string) =>
     labelled.reduce<Record<string, number>>((a, t) => ((a[k(t)] = (a[k(t)] ?? 0) + 1), a), {})
   console.log(JSON.stringify({ labelled: labelled.length, split: count(t => t.split), route: count(t => t.gold.route), confidence: count(t => t.gold.confidence ?? '-') }))
+} else if (cmd === 'eval') {
+  // Counterfactual cost per success on one split. Default: tuning. Held-out is for the go/no-go only.
+  const dir = resolve(arg('out', '.local-data/dataset'))
+  const split = arg('split', 'tuning')
+  const policy = loadPolicy(readFileSync(resolve(arg('policy', 'policy/model-selector.policy.yaml')), 'utf8'))
+  const all = readFileSync(join(dir, 'labelled.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as LabelledTask)
+  const out = renderEval(all.filter(t => split === 'all' || t.split === split), policy, split)
+  writeFileSync(join(dir, `eval-${split}.md`), out)
+  console.log(out)
 } else if (cmd === 'carry-labels') {
   // After a re-mine, move labels from old task ids to new ones by the opening prompt (startedAt + excerpt).
   const dir = resolve(arg('out', '.local-data/dataset'))
