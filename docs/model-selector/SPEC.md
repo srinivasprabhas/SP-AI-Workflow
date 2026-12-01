@@ -1,6 +1,6 @@
 # SP-AI-Workflow · Block 1: Model Selector — Spec (r2, approved)
 
-**Status:** APPROVED r2 (user, 2026-12-01). Build follows §22; step 0 live checks and step 1 labelling spend quota and wait for a stated budget (Q7).
+**Status:** APPROVED r2 (user, 2026-12-01). Build follows §22; step 0 live checks and step 1 labelling spend quota and wait for a stated budget (Q7). **r3 draft (2026-12-01): adds §8.6, an optional `jev` classifier backend, plus build steps J1–J2 and Q14–16. Awaiting approval; nothing of it is built.**
 **Date:** 2026-12-01 · **Author:** Claude (Opus 5.5) for Prabhas
 **Builds on:** [`ROUTING-SPIKE.md`](ROUTING-SPIKE.md). Every capability this spec relies on is marked there as VERIFIED, or listed under §24 Open questions.
 **r2 changes** (from a research review the user approved):
@@ -138,7 +138,7 @@ modelSelector:
     - { glob: "infra/**",         minModel: sonnet, risk: high, advisor: required }
   sensitive: false
   external: { allowed: false }
-  classifier: { confidence: 0.7 }
+  classifier: { backend: rules, confidence: 0.7 }   # rules | haiku | jev (§8.6)
 ```
 
 ### 5.2 Policy file (versioned, separate from repo config)
@@ -253,6 +253,89 @@ Signals: paths named in the prompt, `git diff --stat`, languages and manifests, 
   - optionally a small embedding model (Q9).
 - Whichever wins becomes the default. The rules stay as the explainable fallback.
 - **Opus and Fable are never used as the router** (TwinRouterBench: 7 of 147).
+
+### 8.6 Classifier backend, per project: `rules | haiku | jev` (r3; approved addition, not built)
+The backend decides only the **unclear** cases. Set in `.sp-ai-workflow.yaml`:
+```yaml
+modelSelector:
+  classifier:
+    backend: rules      # rules | haiku | jev   (default: rules)
+    confidence: 0.7     # below this, the backend is asked
+    timeoutMs: 1500     # jev only; on timeout, fall back (below)
+```
+
+**What every backend shares:**
+- **Rules always run first** and decide every case they are confident about.
+- **Floors are enforced after any backend answers**, never by the backend:
+  - the main loop never goes below Sonnet;
+  - `riskyPaths` minimum models;
+  - unsure → Opus;
+  - route states.
+- **A backend picks a route, not a model.** It is asked to choose among the shortlisted route ids (R1–R5). The policy table then maps the route to models (§9.1). One mapping stays responsible for models, floors and break-even.
+- **Logging:** every backend answer goes to the outcome row (`route_by: haiku|jev`, latency, cost), so backends can be compared on real tasks (point 5 below).
+
+| backend | when it runs | what leaves the machine | status |
+|---|---|---|---|
+| `rules` | always first | nothing | built (step 3) |
+| `haiku` | rules unsure | the prompt, to Anthropic (same as the session itself) | §8.3; offline evaluation needs a small live budget |
+| `jev` | rules unsure, **non-sensitive repos only** | a short description of the prompt, to TypeSafe AI, a third party | **designed here, not built; no API calls made** |
+
+**Jev, as verified on 2026-12-01** from the OpenRouter router docs and Pulumi's 2026-09-28 post. Neither page states prompt retention or a routing-quality benchmark.
+- **What it is.** Jev is TypeSafe AI's "decision model". It answers over options the caller supplies (a choice, yes/no questions, a score) and never outside them, which is what a route classifier needs.
+- **OpenRouter's `typesafe/jev-router` model id is a different thing.** It picks a model *and runs it*, so the chosen model writes the response. It can't be the classifier here: Claude Code runs only Claude models, and a router call would generate a whole answer. **We'd use Jev's decision call, not the router model id.** The exact endpoint, request shape and key source (TypeSafe or OpenRouter) are **to verify** before building.
+- **Cost and latency** (third-party figures, Pulumi citing TypeSafe): about $0.042 per million input tokens, output free; a routing call is a few hundred tokens (about $0.00003); 70–500 ms. These are not independently measured.
+- **Effort.** The OpenRouter router also returns an effort pick; a route choice over our options returns none.
+  - Step 0 showed Claude Code *can* change effort per request without losing the cache (§11.4 Branch A).
+  - Even so, any effort Jev suggests is **logged only**, and is applied only under `effort: auto` once the outcome log shows it helps.
+
+**Rules for using Jev:**
+1. **Only for unclear cases.** Rules first. Jev is asked only below `confidence`, and only with the 2–3 shortlisted routes.
+2. **Gated like external models (§19.2), checked per request, never stored:**
+   - approved once per repo;
+   - the exact payload is scanned for secrets before sending, and any hit means no call;
+   - never on repos marked `sensitive`.
+
+   The payload is the prompt cut to 600 characters with the §16.3 secret masking applied, plus the route options. It carries no file contents, no transcript and no tool output.
+3. **Never breaks routing.** Any of the following falls back to rules + Haiku (if `haiku` is allowed), else to unsure → Opus:
+   - timeout (`timeoutMs`, default 1500);
+   - network error or non-200 response;
+   - an answer outside the options;
+   - missing key;
+   - failed gates.
+
+   A failure is logged with its reason. After 3 failures in a session, Jev is skipped for the rest of that session.
+4. **Compare before defaulting.** Neither `haiku` nor `jev` becomes the default until the outcome log shows, on your tasks:
+   - route agreement with the later probe and with overrides;
+   - under-routing rate (the costly error);
+   - latency;
+   - cost per success.
+
+   This uses the same go/no-go machinery (§13), on shadow data first.
+5. **Key handling.** It needs an OpenRouter or TypeSafe API key, which you don't have yet.
+   - The key is read only from an environment variable (`SPW_JEV_API_KEY`, or `OPENROUTER_API_KEY` if Jev is reached through OpenRouter). Never from `.sp-ai-workflow.yaml`, never written to the spool or logs.
+   - In this repo `.env*` stays gitignored.
+   - **Setup, once a key exists:**
+     1. Export the variable in your shell profile, or set it in `~/.claude/settings.json` `env`.
+     2. Set `classifier.backend: jev` for the repo.
+     3. Approve the repo once when asked.
+   - **Until then, no Jev code makes network calls.** Build step J1 (below) uses recorded fixtures only.
+
+**Comparison with Pulumi's jev-router** (github.com/dirien/jev-router, Apache-2.0 as stated in the post; code not read here and nothing copied):
+
+| | Pulumi jev-router | this selector |
+|---|---|---|
+| Hook into Claude Code | a local proxy on localhost that Claude Code's requests go through, kept running by launchd/systemd; it rewrites only the request's `model` | a mod (`turn.step` / `agent.spawn` / `prompt.submit`); no proxy, no background service |
+| When it decides | each new typed message; tool steps and subagents keep the tier | each **task** (follow-ups inherit), plus one probe after the first steps |
+| Switching | per message; tier only goes **up** within a session; fresh decision after 10 min idle, compaction or `/clear` | only at task boundaries, gated by the break-even rule; step-down allowed at a boundary |
+| Prompt cache | the post states each switch throws the cache away | measured (STEP0, ROUTING-SPIKE), and priced into break-even |
+| Overrides | `/model` pins a family; `#fast` `#balanced` `#frontier` `#max` tags | `#opus` `#sonnet` `#haiku` `#manual` `#auto` `#new`; risky-path floors |
+| Evaluation | ships a 58-prompt labelled set | your 105 labelled tasks, tuning/held-out split, outcome log |
+
+**Ideas worth testing from it** (as techniques, not code):
+- "tier only goes up within a session";
+- a fresh decision after an idle gap longer than the cache TTL.
+
+If any code is ever adapted, Apache-2.0 requires keeping its licence and NOTICE, as with Harnest (Appendix A).
 
 ---
 
@@ -642,6 +725,13 @@ SP-AI-Workflow/
 9. **External recommendations and gates** (recommend only).
 10. **Packaging:** marketplace, README, MIT license (once confirmed), private repo release (once approved).
 
+**Jev backend (§8.6), r3 addition, independent of steps 5–10:**
+- **J1.** Verify Jev's decision endpoint, request shape, key source and data-retention terms from TypeSafe's docs (reading only).
+  - Then build the `jev` backend behind the gates and fallback, with recorded fixtures and no network calls.
+  - Plugin tests cover: timeout → fallback, error → fallback, sensitive repo → never called, secret in payload → never called, floors applied after the answer.
+- **J2.** After you have a key and approve a quota and spend budget: run Jev in **shadow** next to rules and Haiku on new tasks, and compare them in the outcome log (§8.6 point 4).
+  - Neither becomes the default without that comparison.
+
 If step 3's offline go/no-go fails, stop after step 4. Shadow, badge and the fresh-context hint ship; routing stays off.
 
 ---
@@ -679,6 +769,12 @@ If step 3's offline go/no-go fails, stop after step 4. Shadow, badge and the fre
 11. **Definition of success:** is "tests pass (if any) + kept 24 h + no redo" right? Should a commit be required?
 12. **`/clear` hint:** is a `↻ fresh` hint in the badge for new tasks in long conversations welcome?
 13. **First external harness:** OpenCode or Kilo Code?
+
+**Added in r3 (Jev, §8.6):**
+
+14. **Jev data terms.** Neither page states whether TypeSafe retains prompts or trains on them. Is a masked 600-character prompt excerpt acceptable for non-sensitive repos once their terms are confirmed?
+15. **Jev key route.** TypeSafe directly, or through OpenRouter? This decides the env var and the endpoint.
+16. **Spend for J2:** about $0.00003 per call (third-party figure). What budget is OK for a shadow comparison, for example 200 calls?
 
 ---
 
