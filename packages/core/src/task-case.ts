@@ -98,6 +98,8 @@ export type TaskCase = {
     success: boolean | null
     by: 'claude-proposed' | 'user' | 'user-override'
     confidence?: 'high' | 'low'
+    /** How a person checked it: individually reviewed, accepted in bulk without review, or never shown. */
+    review?: 'user-reviewed' | 'user-accepted-unreviewed' | 'not-shown'
     note?: string
   } | null
   // Outcome

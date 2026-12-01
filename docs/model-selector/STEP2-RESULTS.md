@@ -68,3 +68,10 @@ To decide whether routing goes on, the missing number is **ρ per route**: how o
 - **C. Benchmark priors.** Use published Sonnet 5.5 vs Opus 5.5 gaps as ρ per route. These are cheap but weak evidence, since they are not your tasks.
 
 Separately, **which model a session starts on** is a product decision. Today the spec says Opus when the selector is off or unsure. The data favours starting on Sonnet and stepping up to Opus for R1.
+
+## Label review status (recorded 2026-12-01)
+- **User decision:** "accept the 36 labels as proposed", without individual review.
+- In the dataset, each label's `gold.review` now records how it was checked:
+  - `user-accepted-unreviewed`: **28**, the 36 low-confidence labels minus the 8 whose tasks merged into the task they continued;
+  - `not-shown`: **77**, the high-confidence labels, never put on the review sheet.
+- **No label has been individually reviewed** by a person. Treat agreement numbers and the success column as Claude's judgment.

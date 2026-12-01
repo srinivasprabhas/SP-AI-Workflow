@@ -65,7 +65,7 @@ if (cmd === 'mine') {
       return {
         ...t,
         split: splitOf(t.id),
-        gold: { label: p.label, scope: p.scope, risk: p.risk, clarity: p.clarity, route: p.route, success: p.success, by: 'claude-proposed' as const, confidence: p.confidence, note: p.note },
+        gold: { label: p.label, scope: p.scope, risk: p.risk, clarity: p.clarity, route: p.route, success: p.success, by: 'claude-proposed' as const, confidence: p.confidence, review: p.review ?? 'not-shown', note: p.note },
       }
     })
   writeFileSync(join(dir, 'labelled.jsonl'), labelled.map(t => JSON.stringify(t)).join('\n') + '\n')

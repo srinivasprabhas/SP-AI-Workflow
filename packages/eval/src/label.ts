@@ -78,6 +78,7 @@ export type ProposedLabel = {
   success: boolean | null
   confidence: 'high' | 'low'
   note?: string
+  review?: 'user-reviewed' | 'user-accepted-unreviewed' | 'not-shown'
 }
 
 export const validateLabel = (x: ProposedLabel): string[] => {
