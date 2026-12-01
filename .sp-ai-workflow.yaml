@@ -1,7 +1,9 @@
 # SP-AI-Workflow config for this repo (SPEC r2 §5.1). One file for every block.
 modelSelector:
-  # shadow: classify each task and show the badge; never change the model or effort.
-  mode: shadow
+  # p0 (SPEC r4 §25.1, enabled by the user 2026-12-01): main conversation on Sonnet; Opus only via
+  # #opus, a risky path below, or the sp-advisor after an execution failure; read-only subagents on
+  # Haiku. The classifier keeps logging its would-be route alongside. Set back to `shadow` to undo.
+  mode: p0
   # Outcome rows stay inside this repo, in the gitignored .local-data folder
   # (relative to the folder the Claude Code session runs in).
   spoolDir: .local-data/spool
