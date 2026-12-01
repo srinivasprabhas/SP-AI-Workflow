@@ -23,6 +23,8 @@ export type DecideInput = {
   context: { convTokens: number; currentModel: ModelTier }
   tags?: { model?: ModelTier; manual?: boolean; effort?: Effort; route?: Route }
   riskyPathFloor?: ModelTier | null
+  /** §5.3 / Q3: lets `#haiku` put the main loop on Haiku. Default false: `#haiku` keeps main at the floor and moves subagents to Haiku. */
+  allowHaikuMain?: boolean
   effortMode?: 'fixed' | 'auto'
 }
 
@@ -87,8 +89,11 @@ export const decide = (input: DecideInput, policy: LoadedPolicy): Decision => {
   if (!apply) trace.push(tags.manual ? 'manual: log only' : `route state ${rp.state}: log only`)
 
   // 2. Main model: hard filters with reason codes, then the lowest tier left that reaches the target.
-  const target = tags.model ?? rp.main
-  const floorMain = tags.model === 'haiku' ? 'haiku' : policy.floors.main
+  const haikuTag = tags.model === 'haiku'
+  const haikuMain = haikuTag && input.allowHaikuMain === true
+  const target = haikuTag && !haikuMain ? policy.floors.main : (tags.model ?? rp.main)
+  const floorMain = haikuMain ? 'haiku' : policy.floors.main
+  if (haikuTag && !haikuMain) trace.push(`#haiku: main stays at the ${policy.floors.main} floor; subagents on haiku`)
   const rejected: Rejection[] = []
   const order: ModelTier[] = []
   let be: Decision['breakEven'] = null
@@ -144,7 +149,9 @@ export const decide = (input: DecideInput, policy: LoadedPolicy): Decision => {
     effort,
     effortSource,
     pattern: rp.pattern,
-    subagents: { scouts: rp.scouts, worker: rp.worker ?? main, planner: rp.planner },
+    subagents: haikuTag
+      ? { scouts: 'haiku', worker: 'haiku', planner: rp.planner }
+      : { scouts: rp.scouts, worker: rp.worker ?? main, planner: rp.planner },
     advisor,
     considered: { selected: main, rejected, order },
     breakEven: be,

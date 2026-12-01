@@ -6532,8 +6532,11 @@ var decide = (input, policy) => {
   trace.push(`route ${route.id} (${rp.name}) by ${route.by}: ${route.why.join("; ")}`);
   const apply = !tags.manual && rp.state === "enabled";
   if (!apply) trace.push(tags.manual ? "manual: log only" : `route state ${rp.state}: log only`);
-  const target = tags.model ?? rp.main;
-  const floorMain = tags.model === "haiku" ? "haiku" : policy.floors.main;
+  const haikuTag = tags.model === "haiku";
+  const haikuMain = haikuTag && input.allowHaikuMain === true;
+  const target = haikuTag && !haikuMain ? policy.floors.main : tags.model ?? rp.main;
+  const floorMain = haikuMain ? "haiku" : policy.floors.main;
+  if (haikuTag && !haikuMain) trace.push(`#haiku: main stays at the ${policy.floors.main} floor; subagents on haiku`);
   const rejected = [];
   const order = [];
   let be = null;
@@ -6582,7 +6585,7 @@ var decide = (input, policy) => {
     effort,
     effortSource,
     pattern: rp.pattern,
-    subagents: { scouts: rp.scouts, worker: rp.worker ?? main, planner: rp.planner },
+    subagents: haikuTag ? { scouts: "haiku", worker: "haiku", planner: rp.planner } : { scouts: rp.scouts, worker: rp.worker ?? main, planner: rp.planner },
     advisor,
     considered: { selected: main, rejected, order },
     breakEven: be,

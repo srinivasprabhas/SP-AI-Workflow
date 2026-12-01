@@ -58,8 +58,13 @@ describe('decide() explains itself', () => {
     expect(d).toMatchObject({ main: 'opus', advisor: 'opus' })
     expect(d.considered.rejected.find(r => r.model === 'sonnet')?.reasons).toContain('below-risky-path-floor')
   })
-  test('#haiku tag may go below the main floor; #opus skips break-even', () => {
-    expect(decide({ classification: c(), context: fresh, tags: { model: 'haiku' } }, enabled).main).toBe('haiku')
+  test('#haiku keeps the main loop at the Sonnet floor and puts subagents on Haiku (§5.3), unless allowHaikuMain', () => {
+    const d = decide({ classification: c(), context: fresh, tags: { model: 'haiku' } }, enabled)
+    expect(d.main).toBe('sonnet')
+    expect(d.subagents).toMatchObject({ scouts: 'haiku', worker: 'haiku' })
+    expect(decide({ classification: c(), context: fresh, tags: { model: 'haiku' }, allowHaikuMain: true }, enabled).main).toBe('haiku')
+  })
+  test('#opus skips break-even', () => {
     expect(decide({ classification: c(), context: { convTokens: 900_000, currentModel: 'sonnet' }, tags: { model: 'opus' } }, enabled).main).toBe('opus')
   })
   test('auto effort = max(route tier, difficulty), capped at high; a tag wins', () => {
