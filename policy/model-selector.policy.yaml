@@ -1,0 +1,92 @@
+# Model selector routing policy (SPEC r2 §5.2, §9, §11). Versioned; every log row records
+# `version+hash`. Validated fail-closed: an unknown or missing field rejects the whole file.
+# Every route starts in `shadow` (log and badge only). Routes are enabled one at a time (§14).
+version: 0.1.0
+
+routes:
+  R1:
+    name: design-or-high-risk
+    main: opus
+    pattern: fan-out
+    scouts: haiku
+    worker: null
+    planner: null
+    advisor: opus # final diff review when edits were made
+    effort: high
+    state: shadow
+  R2:
+    name: read-only
+    main: sonnet
+    pattern: fan-out
+    scouts: haiku
+    worker: null
+    planner: null
+    advisor: null
+    effort: low
+    state: shadow
+  R3:
+    name: mechanical-bulk
+    main: sonnet
+    pattern: fan-out
+    scouts: haiku
+    worker: sonnet
+    planner: null
+    advisor: opus
+    effort: medium
+    state: shadow
+  R4:
+    name: multi-file-or-unclear
+    main: sonnet
+    pattern: worker-advisor
+    scouts: haiku
+    worker: sonnet
+    planner: opus
+    advisor: opus
+    effort: high
+    state: shadow
+  R5:
+    name: routine-edit
+    main: sonnet
+    pattern: solo
+    scouts: null
+    worker: null
+    planner: null
+    advisor: opus
+    effort: medium
+    state: shadow
+
+# Default label → route, from the majority gold route per label on the tuning split
+# (2026-12-01, 73 tasks). Labels with mixed routes there (release-git, build-deploy,
+# data-db, ci-cd, test-e2e) have no default: the route conditions decide.
+labelRoutes:
+  architecture: R1
+  migration-schema: R1
+  migration-data: R1
+  review-security: R1
+  incident: R1
+  explore: R2
+  bug-unknown: R4
+  bug-known: R4
+  feature-large: R4
+  performance: R4
+  feature-small: R5
+  docs: R5
+
+floors:
+  main: sonnet
+  unsure: opus
+
+confidence: 0.7
+
+breakEven:
+  margin: 1.5
+  # Mean output tokens of a main-loop request on the tuning split (median is 481).
+  avgOutTokensPerStep: 893
+  # Median main-loop requests per task by gold route on the tuning split.
+  # R3 never occurred in the history; it borrows R5's value until data exists.
+  expectedSteps:
+    R1: 22
+    R2: 4
+    R3: 15
+    R4: 48
+    R5: 15

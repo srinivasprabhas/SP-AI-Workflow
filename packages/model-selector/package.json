@@ -1,0 +1,8 @@
+{
+  "name": "@sp-ai-workflow/model-selector",
+  "version": "0.0.0",
+  "private": true,
+  "type": "module",
+  "exports": { ".": "./src/index.ts" },
+  "dependencies": { "@sp-ai-workflow/core": "*", "yaml": "^2.9.1" }
+}

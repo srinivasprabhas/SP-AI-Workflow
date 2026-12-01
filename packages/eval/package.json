@@ -4,5 +4,5 @@
   "private": true,
   "type": "module",
   "exports": { ".": "./src/index.ts" },
-  "dependencies": { "@sp-ai-workflow/core": "*" }
+  "dependencies": { "@sp-ai-workflow/core": "*", "@sp-ai-workflow/model-selector": "*" }
 }
