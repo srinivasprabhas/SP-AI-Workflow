@@ -12,7 +12,10 @@ Workflow blocks for AI coding, each usable on its own, on top of harnesses such 
 - **Block 1, the model selector:** built through shadow mode. It classifies tasks, shows which model it would use and logs outcomes. It does not route yet.
   - Spec: [docs/model-selector/SPEC.md](docs/model-selector/SPEC.md).
   - Results so far: [STEP0](docs/model-selector/STEP0-RESULTS.md), [STEP1](docs/model-selector/STEP1-DATASET.md), [STEP2](docs/model-selector/STEP2-RESULTS.md), [STEP3](docs/model-selector/STEP3-RESULTS.md).
-- **The other blocks:** in planning.
+  - Optional classifier backends (`rules | haiku | jev`) are built and tested on fixtures only (step J1). No Jev call is made until there's a key and an approved budget.
+- **Blocks 2 and 3, handoff and orchestration:** built and live-checked on branch `claude/handoff-orchestration-16d61e`, not merged yet. Plans and build logs: `docs/handoff/PLAN.md`, `docs/orchestration/PLAN.md` on that branch.
+- **Blocks 4–6:** not designed yet.
+- **How it all works:** [WORKFLOW-OVERVIEW.md](WORKFLOW-OVERVIEW.md).
 
 ## Layout
 | Path | What |
