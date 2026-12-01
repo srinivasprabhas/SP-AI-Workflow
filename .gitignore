@@ -1,0 +1,7 @@
+node_modules/
+dist/
+*.tsbuildinfo
+.DS_Store
+# Private data derived from the user's transcripts and live logs. Never commit.
+.local-data/
+.sp-ai-workflow.local.yaml

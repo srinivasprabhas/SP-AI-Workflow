@@ -361,7 +361,9 @@ change only if  stepSaving × expectedSteps > 1.5 × switchCost
 - **Step 0 measures it:** same session, same model, alternate `#effort` across turns, compare `cache_read_input_tokens`.
   - **Branch A (the cache survives):** effort is the **first lever**. For short tasks in long contexts, lower effort per route instead of switching model; the effort column joins the route table.
   - **Branch B (the cache breaks):** effort is **fixed per task**, decided only at task start and only when the break-even rule allows it, treated exactly like a model change. Otherwise the session's effort (`high`) stays.
-- Until step 0 runs, the spec assumes **Branch B**.
+- **Result (step 0, 2026-12-01): Branch A.** On Opus 5.5, effort changed low→max across resumed turns with full cache reads each time (40,366 → 41,392 read; writes only the new tail). See [STEP0-RESULTS.md](STEP0-RESULTS.md).
+  - Effort is the first lever, still applied at task boundaries for predictability.
+  - Re-check on Sonnet before relying on it there.
 
 ---
 

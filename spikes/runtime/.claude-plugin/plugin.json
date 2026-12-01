@@ -1,0 +1,1 @@
+{ "name": "runtime-probe", "version": "0.1.0", "description": "Throwaway: checks bundled imports, YAML parsing, $.fs and $.process inside the mod runtime." }

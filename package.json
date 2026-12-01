@@ -1,0 +1,25 @@
+{
+  "name": "sp-ai-workflow",
+  "private": true,
+  "version": "0.0.0",
+  "description": "Workflow blocks for AI coding (model selector, sub-agent spawning, orchestration, planning, context, evaluation).",
+  "type": "module",
+  "workspaces": [
+    "packages/*"
+  ],
+  "engines": {
+    "node": ">=22.13"
+  },
+  "scripts": {
+    "build": "npm run build --workspaces --if-present",
+    "test": "vitest run",
+    "typecheck": "tsc -b"
+  },
+  "devDependencies": {
+    "@types/node": "^22.20.7",
+    "esbuild": "^0.25.12",
+    "typescript": "5.9",
+    "vitest": "^3.2.7",
+    "yaml": "^2.9.1"
+  }
+}
