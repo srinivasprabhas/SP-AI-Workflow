@@ -1,6 +1,6 @@
 # SP-AI-Workflow · Block 1: Model Selector — Spec (r2, approved)
 
-**Status:** APPROVED r2 (user, 2026-12-01). Build follows §22; step 0 live checks and step 1 labelling spend quota and wait for a stated budget (Q7). **r3 APPROVED (user, 2026-12-01): adds §8.6, an optional `jev` classifier backend, plus build steps J1–J2 and Q14–16. Not built yet; no Jev API calls until a key and a budget are approved.**
+**Status:** APPROVED r2 (user, 2026-12-01). Build follows §22; step 0 live checks and step 1 labelling spend quota and wait for a stated budget (Q7). **r3 APPROVED (user, 2026-12-01): adds §8.6, an optional `jev` classifier backend, plus build steps J1–J2 and Q14–16. Not built yet; no Jev API calls until a key and a budget are approved.** J1 has since been built (fixtures only). **r4 DRAFT (2026-12-01): §25, baseline-first measurement (P0) with per-route success, build steps M1–M6 and Q17–Q23. Awaiting approval; nothing in it changes a model yet.**
 **Date:** 2026-12-01 · **Author:** Claude (Opus 5.5) for Prabhas
 **Builds on:** [`ROUTING-SPIKE.md`](ROUTING-SPIKE.md). Every capability this spec relies on is marked there as VERIFIED, or listed under §24 Open questions.
 **r2 changes** (from a research review the user approved):
@@ -723,7 +723,7 @@ SP-AI-Workflow/
 7. **Patterns:** planner subagent and clean-restart escalation controller, for R4.
 8. **Catalog** and the update-proposal script.
 9. **External recommendations and gates** (recommend only).
-10. **Packaging:** marketplace, README, MIT license (once confirmed), private repo release (once approved).
+10. **Packaging:** marketplace, README, MIT license (confirmed by the user 2026-12-01; `LICENSE` added), private repo release (once approved).
 
 **Jev backend (§8.6), r3 addition, independent of steps 5–10:**
 
@@ -790,6 +790,139 @@ If step 3's offline go/no-go fails, stop after step 4. Shadow, badge and the fre
 14. **Jev data terms.** Neither page states whether TypeSafe retains prompts or trains on them. Is a masked 600-character prompt excerpt acceptable for non-sensitive repos once their terms are confirmed?
 15. **Jev key route.** TypeSafe directly, or through OpenRouter? This decides the env var and the endpoint.
 16. **Spend for J2:** about $0.00003 per call (third-party figure). What budget is OK for a shadow comparison, for example 200 calls?
+
+**Added in r4 (§25):**
+
+17. **How P0 sets the main model.**
+    - (a) You set `"model": "sonnet"` in this repo's `.claude/settings.json`, so `/model` shows the truth. Recommended.
+    - (b) The mod rewrites each request at `turn.step` while `/model` still says Opus.
+18. **Read-only success window:** is N = 3 turns right, or should it be more or fewer?
+19. **Paired-eval budget:** is the proposed cap of 24 pairs, at most about $50 list-price equivalent, acceptable? When should it run (after the weekly reset)?
+20. **Hand labels for the read-only judge:** who labels the ~50 calibration answers? Claude proposes and you confirm, as before, or you label them yourself?
+21. **Sessions already running on Opus when P0 starts:** leave them (P0 only for new sessions), or apply at their next task boundary (paying one cache rewrite)?
+22. **Enable margin:** a route is enabled only if its cost per success beats P0 by at least **10%** with the CI excluding 0. Is that right?
+23. **P0's own success floor:** if P0's per-route success falls more than 10 pp below the Opus reference, does P0 go back to Opus for that route automatically, or wait for your decision?
+
+---
+
+## 25. r4: Baseline first: P0 (no classifier) and per-route success (DRAFT, awaiting approval)
+
+**Why r4.** Step 3 was a no-go: the rules classifier generalised badly (0.53 held-out) and under-routed high-risk work. Replay also can't measure how often Sonnet succeeds where Opus did (ρ). Your direction:
+1. establish a **no-classifier baseline**;
+2. **measure per-route success on real work**;
+3. introduce routing **only where the numbers hold**.
+
+r4 replaces the open A/B/C choice from STEP2-RESULTS with this plan. Everything that changes a model needs your explicit OK, as before.
+
+### 25.1 Arm P0: the no-classifier baseline
+| | P0 behaviour |
+|---|---|
+| Main model | **Sonnet** by default, for every task |
+| Opus | Only via `#opus` on a task, a `riskyPaths` floor, or the advisor's clean restart after an execution failure (two failed runs of the same test, the same error twice, three tool errors in a row; §10.6) |
+| Read-only subagents | **Haiku** (Explore-type and any subagent whose tools are read-only) |
+| Other subagents | Inherit the main model (Sonnet) |
+| Effort | Unchanged (session setting) |
+| Classifier | **Runs in shadow next to P0.** The rules (plus the backend, if configured) log their would-be route and confidence on every task, but decide nothing |
+
+**What enabling P0 would actually change** (it needs your OK, like any real routing):
+1. **The default main model becomes Sonnet.** This is done either with your own setting (`"model": "sonnet"` in `.claude/settings.json`, so `/model` shows the truth; recommended) or by the mod rewriting each main request at `turn.step` (Q17).
+2. **Subagents.** `agent.spawn` sets read-only subagents to Haiku; others inherit Sonnet.
+3. **Opus routes.** `turn.step` raises a task to Opus for `#opus` or a risky-path floor. The advisor runs as an Opus subagent with a clean restart.
+
+Nothing else changes: the badge still shows, and the outcome row is still written. P0 is a new config mode, `mode: p0`. `shadow` stays the default.
+
+**A/B on the same tasks.** P0 is what runs. The classifier policy's choice is logged next to it, so every task carries both "what P0 did" and "what the selector would have done".
+
+### 25.2 Per-route success: binary, stated per route
+A task's route for analysis is its **gold or override route when known, else the classifier's logged route**. Success is binary:
+
+| Route | Success means (all must hold) |
+|---|---|
+| R1 design or high-risk | Measured only for reference (it stays on Opus): change kept 24 h, if any; no friction signal |
+| R2 read-only | No re-prompt on the same subject, no `#opus`/`#manual` override and no escalation within **N = 3** turns (Q18) |
+| R3 mechanical bulk | The batch verify (tests or typecheck the task ran last) passes, **and** the change is kept 24 h |
+| R4 multi-file or unclear | The task's last verify or test run passes, **and** the change is kept 24 h, **and** at most one escalation |
+| R5 routine edit | The last verify or test run passes (or, with no tests, no friction signal), **and** the change is kept 24 h |
+
+**Friction signals**, logged as events, each one counting as a failure indicator:
+- a **retry** (the same tool error twice);
+- an **`#opus` or `#manual` override** on the task, or its follow-ups;
+- a **revert** (a revert commit, or the edited files restored, at kept-check time);
+- an **escalation**;
+- a **re-ask**: a new task within 30 minutes whose prompt shares at least 60% of its significant words with the previous task's.
+
+A task with any friction signal is a failure, except for R1.
+
+### 25.3 Router errors vs model errors
+Every outcome row carries, next to the outcome:
+- the classifier's **route, confidence and `route_by`**;
+- the **probe** result;
+- the **backend** used and its fallback reason.
+
+Today `confidence` is logged as null; M1 fixes that. Analysis splits failures into:
+- **router error:** the logged route disagrees with the gold or override route;
+- **model error:** the route was right, but Sonnet (or Haiku) failed;
+- **unknown:** no gold.
+
+Only model errors on correctly routed tasks inform ρ. Router errors inform the classifier.
+
+### 25.4 Sonnet vs Opus head-to-head: a small paired eval, not double-run live traffic
+Double-running 5–10% of live tasks would double quota on those tasks, on your Max plan. Instead:
+- **Tasks.** A capped, **paired eval** on replayable tasks with an objective check: fixture repos, or past tasks whose repo state can be checked out with a known test or verify command.
+  - Proposed: **8 tasks per route for R2, R4 and R5 = 24 pairs**. R1 is excluded (it stays Opus). R3 is excluded (no data).
+- **Runner.** Each task runs once on Opus and once on Sonnet. It uses the handoff block's `claude-cli` target once merged, else the eval harness's `claude -p`, in a throwaway worktree, read-only to your real repos.
+- **Judge.** **Tests and verify commands, not an LLM.** An LLM judge is used only for R2 answers (no tests), and only after calibration on ~50 hand-labelled answers (Q20), with agreement reported.
+- **Stats.** It reports paired success (both pass, only Opus, only Sonnet, neither) with a McNemar test and per-route ρ with a Wilson 95% interval.
+  - 8 pairs per route gives **wide intervals** (about ±0.3). It is a sanity check on direction, not a decision on its own. Decisions come from 25.5.
+
+### 25.5 Retrospective segmentation, then enabling routes where the numbers hold
+1. **P0 runs** for about **1–2 weeks** (or until each of R2, R4 and R5 has n ≥ 30 tasks with a decided outcome), with the classifier in shadow.
+2. **Offline**, the classifier's logged routes segment the P0 tasks. Per route the report gives:
+   - Sonnet success under P0, with a Wilson interval and n;
+   - the Opus reference: the paired eval, plus the historical labelled set, flagged as optimistic;
+   - cost per successful task, P0 against the would-be selector policy.
+   - Routes where Sonnet's success is **significantly lower** (the intervals don't overlap, or a two-proportion test at p < 0.05, n stated) are the candidates for Opus.
+3. **Routing is enabled per route only where the maths holds:**
+   - the selector policy's cost per success beats P0 by the **enable margin (10%, Q22)**, with the interval excluding 0;
+   - then the existing staged rollout, guards and automatic rollback (§14, §17) apply, with **P0 as the comparison baseline** in place of always-Opus.
+4. **Expected power, stated plainly.** With about 30 tasks per route, a drop from 0.9 to 0.75 is detectable; one from 0.9 to 0.85 is not. Small differences need months of data or stay undecided. In that case P0 stays: it is the simpler policy.
+
+### 25.6 Expected quota cost of each live piece
+List-price equivalents, from this repo's own measurements:
+- step 0's 5 short turns were $0.37;
+- the median historical task is $1.74 on Opus;
+- tasks in a fresh fixture repo are smaller, without the 68k–137k desktop prefix.
+
+On Max these draw on the weekly limit and are not billed.
+
+| Piece | Extra model usage | Estimate |
+|---|---|---|
+| Classifier in shadow, `rules` backend | none | $0 |
+| Classifier in shadow, `haiku` backend | about 100 tokens per *unclear* prompt | under $0.01 per day of normal use |
+| **P0 itself** | none extra; it *replaces* Opus with Sonnet or Haiku | **saves** roughly 30–50% on the tasks it covers, by STEP2's ρ-adjusted estimates; to be measured |
+| Advisor escalations under P0 | one Opus clean restart per failing task | part of P0's measured cost per success |
+| **Paired eval** (24 pairs, R2/R4/R5) | each task once on Opus and once on Sonnet | about **$1–2 per pair**, so **$25–50**, capped at **$50**, with a hard stop at the cap (Q19) |
+| R2 judge calibration (~50 answers) plus judging the eval's R2 answers | Sonnet judge, about 3k tokens each | under $1 |
+| Retrospective segmentation | offline, on logs | $0 |
+| Jev J2 (r3), if run | about $0.00003 per call (third-party figure) | separate budget (Q16) |
+
+### 25.7 Build steps (r4): **M1–M6**
+- **M1, logging for measurement (no quota):**
+  - record classifier confidence, route and backend next to the outcome (fixing today's null `confidence`);
+  - friction-signal events (retry, override, re-ask);
+  - the per-route success evaluator over the spool, with Wilson intervals;
+  - kept and revert detection (§15.4) via `git` at the next session start.
+- **M2, P0 mode in the mod (no quota; off by default):**
+  - `mode: p0`: `agent.spawn` read-only subagents → Haiku; main → Sonnet (Q17 decides the mechanism); `#opus` and risky-path floors raise to Opus; the advisor's clean restart (§10.6).
+  - Plugin tests prove nothing changes in `shadow`.
+- **M3, enable P0 here (needs your OK).** `mode: p0` in this repo's `.sp-ai-workflow.yaml` (plus your `/model` setting if Q17a). The guard on P0's own success applies (Q23).
+- **M4, paired-eval harness (no quota to build):**
+  - fixture tasks with verify commands, and the McNemar and Wilson report.
+  - **Running it needs your approval of the budget** (Q19), and ideally the handoff block merged into `main`.
+- **M5, retrospective segmentation report (no quota),** after 1–2 weeks of P0 logs (25.5).
+- **M6, per-route enable decision (needs your OK per route).** Only routes passing 25.5 step 3, through §14 and §17 with P0 as the baseline.
+
+M1, M2 and M4 can be built now. M3 and M6 wait for you. M5 waits for data.
 
 ---
 
