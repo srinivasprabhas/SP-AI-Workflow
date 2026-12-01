@@ -1,6 +1,6 @@
 # SP-AI-Workflow · Block 1: Model Selector — Spec (r2, approved)
 
-**Status:** APPROVED r2 (user, 2026-12-01). Build follows §22; step 0 live checks and step 1 labelling spend quota and wait for a stated budget (Q7). **r3 APPROVED (user, 2026-12-01): adds §8.6, an optional `jev` classifier backend, plus build steps J1–J2 and Q14–16. Not built yet; no Jev API calls until a key and a budget are approved.** J1 has since been built (fixtures only). **r4 DRAFT (2026-12-01): §25, baseline-first measurement (P0) with per-route success, build steps M1–M6 and Q17–Q23. Awaiting approval; nothing in it changes a model yet.**
+**Status:** APPROVED r2 (user, 2026-12-01). Build follows §22; step 0 live checks and step 1 labelling spend quota and wait for a stated budget (Q7). **r3 APPROVED (user, 2026-12-01): adds §8.6, an optional `jev` classifier backend, plus build steps J1–J2 and Q14–16. Not built yet; no Jev API calls until a key and a budget are approved.** J1 has since been built (fixtures only). **r4 APPROVED (user, 2026-12-01): §25, baseline-first measurement (P0) with per-route success, build steps M1–M6 and Q17–Q23. Enabling P0 (M3), live runs (M4 run) and per-route enabling (M6) still need the user's explicit OK.**
 **Date:** 2026-12-01 · **Author:** Claude (Opus 5.5) for Prabhas
 **Builds on:** [`ROUTING-SPIKE.md`](ROUTING-SPIKE.md). Every capability this spec relies on is marked there as VERIFIED, or listed under §24 Open questions.
 **r2 changes** (from a research review the user approved):
@@ -805,7 +805,7 @@ If step 3's offline go/no-go fails, stop after step 4. Shadow, badge and the fre
 
 ---
 
-## 25. r4: Baseline first: P0 (no classifier) and per-route success (DRAFT, awaiting approval)
+## 25. r4: Baseline first: P0 (no classifier) and per-route success (approved 2026-12-01)
 
 **Why r4.** Step 3 was a no-go: the rules classifier generalised badly (0.53 held-out) and under-routed high-risk work. Replay also can't measure how often Sonnet succeeds where Opus did (ρ). Your direction:
 1. establish a **no-classifier baseline**;
