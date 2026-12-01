@@ -1,6 +1,5 @@
 // The routing policy (SPEC r2 §5.2): versioned, validated fail-closed (unknown fields are
 // rejected, a technique from Harnest src/routing-policy.mjs, MIT © 2026 Harsha Nanda).
-import { createHash } from 'node:crypto'
 import { parse } from 'yaml'
 import type { Label, Route } from '@sp-ai-workflow/core'
 import { LABELS, ROUTES } from '@sp-ai-workflow/core'
@@ -109,8 +108,18 @@ export const validatePolicy = (raw: unknown): Policy => {
 /** Parse and validate policy YAML; the id `version+hash` goes on every log row. */
 export const loadPolicy = (yamlText: string): LoadedPolicy => {
   const policy = validatePolicy(parse(yamlText))
-  const hash = createHash('sha256').update(yamlText).digest('hex').slice(0, 6)
+  const hash = fnv1a(yamlText).slice(0, 6)
   return { ...policy, hash, id: `${policy.version}+${hash}` }
+}
+
+/** FNV-1a 32-bit, as hex: a content fingerprint that runs anywhere (the mod has no node:crypto). */
+export const fnv1a = (text: string): string => {
+  let h = 0x811c9dc5
+  for (let i = 0; i < text.length; i++) {
+    h ^= text.charCodeAt(i)
+    h = Math.imul(h, 0x01000193) >>> 0
+  }
+  return h.toString(16).padStart(8, '0')
 }
 
 export { PolicyError }

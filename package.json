@@ -14,7 +14,8 @@
     "build": "npm run build --workspaces --if-present",
     "test": "vitest run",
     "typecheck": "tsc -p tsconfig.json",
-    "mine": "node packages/eval/src/cli.ts mine"
+    "mine": "node packages/eval/src/cli.ts mine",
+    "build:plugin": "esbuild plugins/model-selector/src/entry.ts --bundle --format=esm --platform=neutral --main-fields=module,main --loader:.yaml=text --legal-comments=inline --outfile=plugins/model-selector/hooks/vendor/selector.js"
   },
   "devDependencies": {
     "@types/node": "^22.20.7",

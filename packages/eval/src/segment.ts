@@ -1,5 +1,6 @@
 // Task segmentation (SPEC r2 §6): follow-ups inherit the task; a new task starts at a
 // session start, a compaction, or a typed prompt that doesn't read as a follow-up.
+import { readsAsFollowUp } from '@sp-ai-workflow/model-selector'
 import type { ApiCall, Event, Prompt } from './transcript.ts'
 
 export type Turn = { prompt: Prompt; calls: ApiCall[] }
@@ -10,32 +11,15 @@ export type Segment = {
   startReason: 'session-start' | 'compact' | 'new-subject'
 }
 
-const AFFIRM_RE =
-  /^(y|yes|yep|yeah|ok|okay|sure|go|go ahead|do it|proceed|continue|approved?|lgtm|sounds good|looks good|perfect|great|thanks|thank you|please do|ship it|merge it|commit|push|retry|try again|again)\b/i
-const FOLLOWUP_WORDS_RE = /\b(it|that|this|those|these|them|also|too|again|same|instead|now|then|above|previous)\b/i
+export { wordCount } from '@sp-ai-workflow/model-selector'
 
-const NEW_WORK_RE =
-  /^(please\s+)?(plan|merge|ship|push|deploy|release|fix|add|build|create|implement|write|make|update|remove|delete|refactor|migrate|review|audit|check|investigate|debug|explain|show|find|list|design|test|run|set up|setup|install|upgrade|rename|document|draft|generate|analy[sz]e)\b/i
-
-export const wordCount =(s: string): number => (s.trim().match(/\S+/g) ?? []).length
-
-/** True when a typed prompt continues the current task (§6 rule 3, follow-up side). */
+/** True when a prompt continues the current task (§6 rule 3); the text rule is shared with the live mod. */
 export const isFollowUp = (prompt: Prompt, previous: Turn | undefined): boolean => {
   if (!previous) return false
   // Anything not typed by the person (notifications, peer sessions, coordinators) continues the work in flight.
   if (prompt.origin !== 'human') return true
-  const text = prompt.text.trim()
-  const words = wordCount(text)
-  if (AFFIRM_RE.test(text) && words <= 12) return true
   const lastCall = previous.calls.at(-1)
-  if (lastCall?.asksUser) return true // an answer to the model's question
-  if (words <= 12 && FOLLOWUP_WORDS_RE.test(text)) return true
-  // Short instructions in a running session ("skip the CI", "Just reply yes or no") steer the
-  // task in flight, unless they name new work (a verb below) or a new target (#123, a path).
-  if (words <= 6 && !NEW_WORK_RE.test(text) && !/#\d+|\/|\.\w{1,4}\b/.test(text)) return true
-  // An open turn (the model stopped mid-work, e.g. interrupted) is continued.
-  if (lastCall && lastCall.stopReason === 'tool_use') return true
-  return false
+  return readsAsFollowUp(prompt.text, { askedUser: Boolean(lastCall?.asksUser), open: lastCall?.stopReason === 'tool_use' })
 }
 
 /** Group a main-session event stream into turns, then turns into task segments. */

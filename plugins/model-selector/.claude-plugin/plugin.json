@@ -1,0 +1,10 @@
+{
+  "name": "model-selector",
+  "version": "0.1.0",
+  "description": "SP-AI-Workflow model selector in shadow mode: classifies each coding task, shows which model it would use, and logs the outcome. Never changes the model.",
+  "types": "./types/index.d.ts",
+  "author": {
+    "name": "Prabhas"
+  },
+  "license": "MIT"
+}

@@ -1,0 +1,12 @@
+{
+  "name": "sp-ai-workflow",
+  "owner": { "name": "Prabhas" },
+  "description": "SP-AI-Workflow blocks for AI coding; each plugin installs on its own.",
+  "plugins": [
+    {
+      "name": "model-selector",
+      "source": "./plugins/model-selector",
+      "description": "Model selector in shadow mode: classifies each coding task, shows which model it would use, logs outcomes. Never changes the model."
+    }
+  ]
+}
