@@ -924,6 +924,17 @@ On Max these draw on the weekly limit and are not billed.
 
 M1, M2 and M4 can be built now. M3 and M6 wait for you. M5 waits for data.
 
+**Build status (2026-12-01):**
+- **M1 built:**
+  - rows log classifier route, confidence and backend, friction and escalation events, edited files, last test result and HEAD;
+  - `spool-report` and `kept-check` in `packages/eval`.
+- **M2 built:** `mode: p0` in the mod, off unless the repo config says so; `shadow` is unchanged.
+- **M4 built:**
+  - the `paired-eval` harness, with 3 sample fixtures (R5, R4, R2) that fail as given and pass with their reference fix;
+  - a dry run by default; a live run needs `--run --budget-usd`.
+  - The full run needs 8 tasks per route authored first.
+- **None of this has run live.** M3 (enabling P0) and the M4 run wait for your OK.
+
 ---
 
 ## Appendix A. Borrowed from Harnest (implementation techniques)

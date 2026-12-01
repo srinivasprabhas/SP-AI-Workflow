@@ -13,6 +13,7 @@ import { renderEval } from './eval-report.ts'
 import { renderClassifierEval } from './classifier-eval.ts'
 import { execFileSync } from 'node:child_process'
 import { loadSpool, renderSpoolReport, runKeptCheck, summarizeSpool, type Git } from './spool.ts'
+import { claudeCliExecutor, estimate as estimatePaired, loadTasks as loadPairedTasks, renderPaired, runPaired } from './paired.ts'
 
 const loadTasks = (dir: string): MinedTask[] =>
   readFileSync(join(dir, 'tasks.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as MinedTask)
@@ -113,6 +114,28 @@ if (cmd === 'mine') {
     const dir = resolve(arg('out', '.local-data/dataset'))
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'spool-report.md'), out)
+    console.log(out)
+  }
+} else if (cmd === 'paired-eval') {
+  // r4 M4. Default: a dry run that prints the plan and the estimated cost. A live run needs both
+  // --run and --budget-usd <n> (the user's approved cap); it stops before a pair that would start over it.
+  const { base, tasks } = loadPairedTasks(resolve(arg('tasks', 'fixtures/paired/tasks.json')))
+  const est = estimatePaired(tasks.length)
+  const live = process.argv.includes('--run')
+  const budget = Number(arg('budget-usd', 'NaN'))
+  if (!live) {
+    console.log(`Dry run: ${tasks.length} paired tasks (${tasks.map(t => `${t.id} [${t.route}]`).join(', ')}).`)
+    console.log(`Each runs once on Opus and once on Sonnet. Estimated cost $${est.lowUsd}–$${est.highUsd} (list-price equivalent).`)
+    console.log('To run: add --run --budget-usd <approved cap>. Nothing was run.')
+  } else if (!(budget > 0)) {
+    console.error('Refusing to run without --budget-usd <approved cap>.')
+    process.exit(2)
+  } else {
+    const run = await runPaired(base, tasks, claudeCliExecutor, budget)
+    const out = renderPaired(run, budget)
+    const dir = resolve(arg('out', '.local-data/dataset'))
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'paired-eval.md'), out)
     console.log(out)
   }
 } else if (cmd === 'carry-labels') {

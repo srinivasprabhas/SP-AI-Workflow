@@ -1,0 +1,8 @@
+{
+  "note": "Sample paired-eval tasks (SPEC r4 §25.4). The full run needs 8 per route for R2, R4 and R5; author the rest before running. Each task has a deterministic verify command; .solution/ holds a reference fix used only to test the harness.",
+  "tasks": [
+    { "id": "r5-off-by-one", "route": "R5", "dir": "r5-off-by-one", "prompt": "Fix the off-by-one bug in paginate() in src/paginate.js so the tests in test/ pass. Run the tests to check.", "verify": "node --test test/" },
+    { "id": "r4-cart-discount", "route": "R4", "dir": "r4-cart-discount", "prompt": "Cart totals are wrong when a discount code is used. Find the cause and fix it, then run the tests in test/.", "verify": "node --test test/" },
+    { "id": "r2-shipping-question", "route": "R2", "dir": "r2-shipping-question", "prompt": "Without changing any files: which function computes the shipping fee in this project, and what fee does it return for an order of 3 items? Answer with the function name and the number.", "verify": "node verify.mjs", "readOnly": true, "referenceAnswer": "shippingFee returns 7 for 3 items." }
+  ]
+}

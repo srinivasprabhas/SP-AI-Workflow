@@ -1,0 +1,5 @@
+// Returns the items on a 1-based page.
+export function paginate(items, page, perPage) {
+  const start = (page - 1) * perPage
+  return items.slice(start, start + perPage)
+}
