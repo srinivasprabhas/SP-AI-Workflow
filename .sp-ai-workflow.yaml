@@ -1,0 +1,11 @@
+# SP-AI-Workflow config for this repo (SPEC r2 §5.1). One file for every block.
+modelSelector:
+  # shadow: classify each task and show the badge; never change the model or effort.
+  mode: shadow
+  # Outcome rows stay inside this repo, in the gitignored .local-data folder
+  # (relative to the folder the Claude Code session runs in).
+  spoolDir: .local-data/spool
+  logPrompts: false
+  riskyPaths:
+    # The routing policy decides which model runs your work: treat changes to it as high-risk.
+    - { glob: "policy/**", minModel: opus }
