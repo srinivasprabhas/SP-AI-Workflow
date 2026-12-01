@@ -154,7 +154,13 @@ export const listSessions = (opts: MineOptions): SessionFiles[] => {
   return out
 }
 
-export const mineSession = (s: SessionFiles): MinedTask[] => {
+/**
+ * Forked or resumed sessions copy earlier history into a new transcript file. `seen` carries
+ * API message ids and task-opening prompts across sessions, so copied calls and tasks count once.
+ */
+export type Seen = { calls: Set<string>; prompts: Set<string> }
+
+export const mineSession = (s: SessionFiles, seen: Seen = { calls: new Set(), prompts: new Set() }): MinedTask[] => {
   const main = parseLines(readLines(s.main))
   const sub = s.subagents.flatMap(f => {
     const agentId = basename(f).replace(/^agent-|\.jsonl$/g, '')
@@ -162,7 +168,32 @@ export const mineSession = (s: SessionFiles): MinedTask[] => {
   })
   const segs = segment(main, sub)
   const prefix = segs.length ? contextAtStart(segs[0]!) : 0
-  return segs.map(seg => buildTask(s.project, s.sessionId, seg, prefix))
+  const fresh = (c: ApiCall): boolean => {
+    const key = `${c.agentId ?? 'main'}:${c.id}`
+    if (seen.calls.has(key)) return false
+    seen.calls.add(key)
+    return true
+  }
+  const out: MinedTask[] = []
+  for (const seg of segs) {
+    const first = seg.turns[0]!.prompt
+    const key = `${first.ts}|${first.text.slice(0, 200)}`
+    const isCopy = seen.prompts.has(key)
+    seen.prompts.add(key)
+    const turns = seg.turns.map(t => ({ ...t, calls: t.calls.filter(fresh) }))
+    const subagentCalls = seg.subagentCalls.filter(fresh)
+    if (isCopy) continue
+    if (!turns.some(t => t.calls.length) && !subagentCalls.length) continue
+    out.push(buildTask(s.project, s.sessionId, { ...seg, turns, subagentCalls }, prefix))
+  }
+  return out
 }
 
-export const mine = (opts: MineOptions): MinedTask[] => listSessions(opts).flatMap(mineSession)
+/** Oldest transcript first, so an original keeps its calls and a later fork's copy is dropped. */
+export const mine = (opts: MineOptions): MinedTask[] => {
+  const seen: Seen = { calls: new Set(), prompts: new Set() }
+  return listSessions(opts)
+    .map(sess => ({ sess, t: statSync(sess.main).birthtimeMs || statSync(sess.main).mtimeMs }))
+    .sort((a, b) => a.t - b.t)
+    .flatMap(({ sess }) => mineSession(sess, seen))
+}

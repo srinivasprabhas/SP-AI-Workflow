@@ -85,3 +85,33 @@ describe('tool classification', () => {
     expect(stepKind({ ...base, tools: [] })).toBe('answer')
   })
 })
+
+import { redact } from '../src/label.ts'
+describe('redaction', () => {
+  test.each([
+    'abcd-x1y2z3 this is the password use it',
+    'the password is hunter2x',
+    'api_key=abc123',
+    'token: ghp_aaaaaaaaaaaaaaaaaaaaaaaaaaaa',
+  ])('masks %s', s => expect(redact(s)).toContain('[REDACTED]'))
+  test('leaves ordinary text alone', () => expect(redact('merge PR 247 after deploy')).toBe('merge PR 247 after deploy'))
+})
+
+import { mineSession } from '../src/mine.ts'
+import { mkdtempSync, writeFileSync as wf, mkdirSync as md } from 'node:fs'
+import { tmpdir } from 'node:os'
+import { join as pj } from 'node:path'
+describe('dedup across forked sessions', () => {
+  test('a fork that copies history adds only its new task', () => {
+    const dir = mkdtempSync(pj(tmpdir(), 'spw-'))
+    md(dir, { recursive: true })
+    const a = pj(dir, 'a.jsonl'); const b = pj(dir, 'b.jsonl')
+    wf(a, lines.slice(0, 13).join('\n'))
+    wf(b, [...lines.slice(0, 13), user('2026-11-02T09:00:00Z', 'Add a brand new export command to the CLI with tests please'), ...assistant('2026-11-02T09:00:01Z', 'm9', [{ type: 'text', text: 'Added.' }])].join('\n'))
+    const seen = { calls: new Set<string>(), prompts: new Set<string>() }
+    const first = mineSession({ project: 'p', sessionId: 'a', main: a, subagents: [] }, seen)
+    const second = mineSession({ project: 'p', sessionId: 'b', main: b, subagents: [] }, seen)
+    expect(first).toHaveLength(2)
+    expect(second.map(t => t.promptExcerpt)).toEqual(['Add a brand new export command to the CLI with tests please'])
+  })
+})
