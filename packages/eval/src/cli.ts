@@ -11,6 +11,8 @@ import { loadPolicy } from '@sp-ai-workflow/model-selector'
 import type { LabelledTask } from './counterfactual.ts'
 import { renderEval } from './eval-report.ts'
 import { renderClassifierEval } from './classifier-eval.ts'
+import { execFileSync } from 'node:child_process'
+import { loadSpool, renderSpoolReport, runKeptCheck, summarizeSpool, type Git } from './spool.ts'
 
 const loadTasks = (dir: string): MinedTask[] =>
   readFileSync(join(dir, 'tasks.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as MinedTask)
@@ -92,6 +94,27 @@ if (cmd === 'mine') {
   const out = renderClassifierEval(all.filter(t => t.split === split), policy, split)
   writeFileSync(join(dir, `eval-classifier-${split}.md`), out)
   console.log(out)
+} else if (cmd === 'kept-check' || cmd === 'spool-report') {
+  // r4 M1. kept-check: mark spool rows kept/reverted/discarded (read-only git: log and status).
+  // spool-report: per-route success per arm, with Wilson intervals (SPEC §25.2, §25.5).
+  const spool = resolve(arg('spool', '.local-data/spool'))
+  const repo = resolve(arg('repo', '.'))
+  const git: Git = args => {
+    try {
+      return execFileSync('git', ['-C', repo, ...args], { encoding: 'utf8', stdio: ['ignore', 'pipe', 'ignore'] })
+    } catch {
+      return null
+    }
+  }
+  if (cmd === 'kept-check') {
+    console.log(`updated ${runKeptCheck(spool, git)} spool rows in ${spool}`)
+  } else {
+    const out = renderSpoolReport(summarizeSpool(loadSpool(spool)), new Date().toISOString())
+    const dir = resolve(arg('out', '.local-data/dataset'))
+    mkdirSync(dir, { recursive: true })
+    writeFileSync(join(dir, 'spool-report.md'), out)
+    console.log(out)
+  }
 } else if (cmd === 'carry-labels') {
   // After a re-mine, move labels from old task ids to new ones by the opening prompt (startedAt + excerpt).
   const dir = resolve(arg('out', '.local-data/dataset'))
