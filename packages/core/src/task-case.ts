@@ -1,3 +1,5 @@
+import type { UsageTotals } from './usage.ts'
+
 // One schema for outcome logs and eval cases (SPEC r2 §15.2).
 // A row written by the live adapter, the transcript miner or a fixture has this shape,
 // so a live failure can be exported straight into the eval set.
@@ -59,7 +61,8 @@ export type Step = {
   model: string
   effort?: string
   planMode: boolean
-  usage: Usage
+  usage: Usage // numbers for arithmetic
+  usageReported: boolean // false: the response carried no usage (counted as 0 in `usage`)
   stopReason?: string
   tools: string[] // tool categories used by this response (see ToolCategory)
 }
@@ -106,6 +109,7 @@ export type TaskCase = {
     escalated: boolean
   }
   costUsdList: number
-  usage: Usage
+  /** Whole-trajectory totals; `partial` when any step's usage was unreported. */
+  usage: UsageTotals
   steps: Step[]
 }

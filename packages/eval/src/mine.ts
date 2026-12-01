@@ -2,8 +2,8 @@
 import { createHash } from 'node:crypto'
 import { existsSync, readdirSync, readFileSync, statSync } from 'node:fs'
 import { basename, join } from 'node:path'
-import type { Step, TaskCase, ToolCategory, Usage } from '@sp-ai-workflow/core'
-import { addUsage, costOf, emptyUsage } from '@sp-ai-workflow/core'
+import type { Step, TaskCase, ToolCategory } from '@sp-ai-workflow/core'
+import { addToTotals, costOf, emptyTotals, toUsage, type UsageTotals } from '@sp-ai-workflow/core'
 import { segment, type Segment } from './segment.ts'
 import { parseLines, type ApiCall } from './transcript.ts'
 
@@ -29,6 +29,9 @@ export type MinedTask = TaskCase & {
 
 const readLines = (file: string): string[] => readFileSync(file, 'utf8').split('\n')
 
+/** The opening prompt identifies a task: its timestamp plus the start of its text. */
+export const taskKey = (p: { ts: string; text: string }): string => `${p.ts}|${p.text.slice(0, 200)}`
+
 export const projectSlug = (dir: string): string =>
   dir.replace(/^-Users-[^-]+-/, '').replace(/^Desktop-/, '') || dir
 
@@ -38,7 +41,8 @@ const toStep = (c: ApiCall): Step => ({
   model: c.model,
   effort: c.effort,
   planMode: c.planMode,
-  usage: c.usage,
+  usage: toUsage(c.usage),
+  usageReported: c.usage !== null,
   stopReason: c.stopReason,
   tools: [...new Set(c.tools.map(t => t.category))],
 })
@@ -47,14 +51,14 @@ const toStep = (c: ApiCall): Step => ({
 export const contextAtStart = (seg: Segment): number => {
   const first = seg.turns.flatMap(t => t.calls)[0]
   if (!first) return 0
-  const u = first.usage
+  const u = toUsage(first.usage)
   return u.input + u.cacheRead + u.cacheWrite5m + u.cacheWrite1h
 }
 
 export const buildTask = (project: string, sessionId: string, seg: Segment, sessionPrefix = 0): MinedTask => {
   const mainCalls = seg.turns.flatMap(t => t.calls)
   const all = [...mainCalls, ...seg.subagentCalls]
-  let usage: Usage = emptyUsage()
+  let usage: UsageTotals = emptyTotals()
   let cost = 0
   const toolCounts: Partial<Record<ToolCategory, number>> = {}
   const files = new Set<string>()
@@ -62,8 +66,8 @@ export const buildTask = (project: string, sessionId: string, seg: Segment, sess
   let testFailures = 0
   let toolErrors = 0
   for (const c of all) {
-    usage = addUsage(usage, c.usage)
-    cost += costOf(c.model, c.usage)
+    usage = addToTotals(usage, c.usage)
+    cost += costOf(c.model, toUsage(c.usage))
     for (const t of c.tools) {
       toolCounts[t.category] = (toolCounts[t.category] ?? 0) + 1
       if (t.file) files.add(t.file)
@@ -80,7 +84,8 @@ export const buildTask = (project: string, sessionId: string, seg: Segment, sess
   const endedAt = (all.at(-1) ?? { ts: lastTurn.prompt.ts }).ts
   const humanRedo = seg.turns.slice(1).filter(t => t.prompt.origin === 'human' &&
     /\b(still|again|doesn'?t work|didn'?t work|wrong|not working|broken|revert|undo)\b/i.test(t.prompt.text)).length
-  const id = createHash('sha256').update(`${project}/${sessionId}/${seg.index}`).digest('hex').slice(0, 16)
+  // Stable across segmentation changes: keyed on the task's opening prompt, not its position.
+  const id = createHash('sha256').update(`${project}/${sessionId}/${taskKey(first)}`).digest('hex').slice(0, 16)
 
   return {
     id,
@@ -177,7 +182,7 @@ export const mineSession = (s: SessionFiles, seen: Seen = { calls: new Set(), pr
   const out: MinedTask[] = []
   for (const seg of segs) {
     const first = seg.turns[0]!.prompt
-    const key = `${first.ts}|${first.text.slice(0, 200)}`
+    const key = taskKey(first)
     const isCopy = seen.prompts.has(key)
     seen.prompts.add(key)
     const turns = seg.turns.map(t => ({ ...t, calls: t.calls.filter(fresh) }))

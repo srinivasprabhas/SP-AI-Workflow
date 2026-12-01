@@ -1,7 +1,7 @@
 // Parse Claude Code transcript JSONL (~/.claude/projects/<project>/<session>.jsonl and
 // <session>/subagents/agent-*.jsonl) into prompts and API calls. Read-only.
-import type { ToolCategory, Usage } from '@sp-ai-workflow/core'
-import { emptyUsage } from '@sp-ai-workflow/core'
+import type { ToolCategory } from '@sp-ai-workflow/core'
+import { normalizeAnthropicUsage, type ReportedUsage } from '@sp-ai-workflow/core'
 import { classifyTool, editedFile } from './tools.ts'
 
 export type PromptOrigin = 'human' | 'notification' | 'peer' | 'coordinator' | 'unknown'
@@ -22,7 +22,7 @@ export type ApiCall = {
   model: string
   effort?: string
   planMode: boolean
-  usage: Usage
+  usage: ReportedUsage | null // null: the response carried no usage
   stopReason?: string
   tools: { name: string; category: ToolCategory; file?: string; isError?: boolean }[]
   text: string // visible text of the response (excerpt material)
@@ -57,21 +57,6 @@ const originOf = (r: Raw): PromptOrigin => {
   // Older rows have no origin; promptSource 'sdk' is a typed prompt in the desktop app.
   if (!r.origin && (r.promptSource === 'sdk' || r.promptSource == null)) return 'human'
   return 'unknown'
-}
-
-const usageOf = (u: Raw | undefined): Usage => {
-  if (!u) return emptyUsage()
-  const cc = u.cache_creation ?? {}
-  const w1h = cc.ephemeral_1h_input_tokens ?? 0
-  const w5m = cc.ephemeral_5m_input_tokens ?? (u.cache_creation_input_tokens ?? 0) - w1h
-  return {
-    input: u.input_tokens ?? 0,
-    output: u.output_tokens ?? 0,
-    cacheRead: u.cache_read_input_tokens ?? 0,
-    cacheWrite5m: Math.max(0, w5m),
-    cacheWrite1h: w1h,
-    thinking: u.output_tokens_details?.thinking_tokens ?? 0,
-  }
 }
 
 /**
@@ -113,7 +98,7 @@ export const parseLines = (lines: Iterable<string>, agentId?: string): Event[] =
           model: msg.model,
           effort: r.effort ?? undefined,
           planMode,
-          usage: usageOf(msg.usage),
+          usage: normalizeAnthropicUsage(msg.usage),
           stopReason: msg.stop_reason ?? undefined,
           tools: [],
           text: '',
@@ -149,7 +134,9 @@ export const parseLines = (lines: Iterable<string>, agentId?: string): Event[] =
       if (r.isMeta || r.isCompactSummary || r.isSidechain) continue
       const text = promptText(c)
       if (!text) continue
-      events.push({ kind: 'prompt', ts: r.timestamp, text, origin: originOf(r), planMode })
+      // App-injected events arrive as user rows; they continue work, they aren't typed prompts.
+      const injected = /^<(side-sessions-event|cross-session-message|task-notification|ci-monitor-event)\b/.test(text)
+      events.push({ kind: 'prompt', ts: r.timestamp, text, origin: injected ? 'peer' : originOf(r), planMode })
     }
   }
   return events

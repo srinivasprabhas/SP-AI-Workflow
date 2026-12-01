@@ -70,7 +70,26 @@ if (cmd === 'mine') {
   const count = (k: (t: (typeof labelled)[number]) => string) =>
     labelled.reduce<Record<string, number>>((a, t) => ((a[k(t)] = (a[k(t)] ?? 0) + 1), a), {})
   console.log(JSON.stringify({ labelled: labelled.length, split: count(t => t.split), route: count(t => t.gold.route), confidence: count(t => t.gold.confidence ?? '-') }))
+} else if (cmd === 'carry-labels') {
+  // After a re-mine, move labels from old task ids to new ones by the opening prompt (startedAt + excerpt).
+  const dir = resolve(arg('out', '.local-data/dataset'))
+  const prev = readFileSync(join(dir, arg('prev', 'tasks.prev.jsonl')), 'utf8').trim().split('\n').map(l => JSON.parse(l) as MinedTask)
+  const now = loadTasks(dir)
+  const keyOf = (t: MinedTask) => `${t.startedAt}|${t.material.prompts[0]?.text.slice(0, 200) ?? ''}`
+  const oldKey = new Map(prev.map(t => [t.id, keyOf(t)]))
+  const newId = new Map(now.map(t => [keyOf(t), t.id]))
+  const labels = readFileSync(join(dir, 'labels.proposed.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as ProposedLabel)
+  const carried: ProposedLabel[] = []
+  const dropped: string[] = []
+  for (const l of labels) {
+    const id = newId.get(oldKey.get(l.id) ?? '')
+    if (id) carried.push({ ...l, id })
+    else dropped.push(l.id)
+  }
+  writeFileSync(join(dir, 'labels.proposed.jsonl'), carried.map(l => JSON.stringify(l)).join('\n') + '\n')
+  writeFileSync(join(dir, 'labels.dropped.txt'), dropped.join('\n') + '\n')
+  console.log(`carried ${carried.length} labels; ${dropped.length} tasks merged into a previous task by the segmentation fix`)
 } else {
-  console.error('usage: cli.ts mine|sample|apply-labels [--out DIR]')
+  console.error('usage: cli.ts mine|sample|apply-labels|carry-labels [--out DIR]')
   process.exit(2)
 }

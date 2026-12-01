@@ -14,7 +14,10 @@ const AFFIRM_RE =
   /^(y|yes|yep|yeah|ok|okay|sure|go|go ahead|do it|proceed|continue|approved?|lgtm|sounds good|looks good|perfect|great|thanks|thank you|please do|ship it|merge it|commit|push|retry|try again|again)\b/i
 const FOLLOWUP_WORDS_RE = /\b(it|that|this|those|these|them|also|too|again|same|instead|now|then|above|previous)\b/i
 
-export const wordCount = (s: string): number => (s.trim().match(/\S+/g) ?? []).length
+const NEW_WORK_RE =
+  /^(please\s+)?(plan|merge|ship|push|deploy|release|fix|add|build|create|implement|write|make|update|remove|delete|refactor|migrate|review|audit|check|investigate|debug|explain|show|find|list|design|test|run|set up|setup|install|upgrade|rename|document|draft|generate|analy[sz]e)\b/i
+
+export const wordCount =(s: string): number => (s.trim().match(/\S+/g) ?? []).length
 
 /** True when a typed prompt continues the current task (§6 rule 3, follow-up side). */
 export const isFollowUp = (prompt: Prompt, previous: Turn | undefined): boolean => {
@@ -27,6 +30,9 @@ export const isFollowUp = (prompt: Prompt, previous: Turn | undefined): boolean 
   const lastCall = previous.calls.at(-1)
   if (lastCall?.asksUser) return true // an answer to the model's question
   if (words <= 12 && FOLLOWUP_WORDS_RE.test(text)) return true
+  // Short instructions in a running session ("skip the CI", "Just reply yes or no") steer the
+  // task in flight, unless they name new work (a verb below) or a new target (#123, a path).
+  if (words <= 6 && !NEW_WORK_RE.test(text) && !/#\d+|\/|\.\w{1,4}\b/.test(text)) return true
   // An open turn (the model stopped mid-work, e.g. interrupted) is continued.
   if (lastCall && lastCall.stopReason === 'tool_use') return true
   return false

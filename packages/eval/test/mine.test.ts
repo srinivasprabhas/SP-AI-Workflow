@@ -79,7 +79,7 @@ describe('tool classification', () => {
     ['A=1', 'read'],
   ])('%s → %s', (cmd, cat) => expect(classifyBash(cmd)).toBe(cat))
   test('step kinds', () => {
-    const base = { ts: '', model: 'm', planMode: false, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, thinking: 0 } }
+    const base = { ts: '', model: 'm', planMode: false, usageReported: true, usage: { input: 0, output: 0, cacheRead: 0, cacheWrite5m: 0, cacheWrite1h: 0, thinking: 0 } }
     expect(stepKind({ ...base, tools: ['read', 'web'] })).toBe('read-only')
     expect(stepKind({ ...base, tools: ['read', 'edit'] })).toBe('edit')
     expect(stepKind({ ...base, tools: [] })).toBe('answer')
@@ -113,5 +113,34 @@ describe('dedup across forked sessions', () => {
     const second = mineSession({ project: 'p', sessionId: 'b', main: b, subagents: [] }, seen)
     expect(first).toHaveLength(2)
     expect(second.map(t => t.promptExcerpt)).toEqual(['Add a brand new export command to the CLI with tests please'])
+  })
+})
+
+import { isFollowUp } from '../src/segment.ts'
+describe('segmentation fixes (step 2)', () => {
+  const prev = { prompt: { kind: 'prompt' as const, ts: '', text: 'x', origin: 'human' as const, planMode: false }, calls: [] }
+  const p = (text: string, origin: 'human' | 'peer' = 'human') => ({ kind: 'prompt' as const, ts: '', text, origin, planMode: false })
+  test.each([['skip the CI', true], ['Just reply yes or no.', true], ['Skip smoke once', true], ['Merge #247', false],
+    ['Plan the RC-1 fix next', false], ['explain this', true], ['Ship to staging', false]])('%s → follow-up %s', (t, f) =>
+    expect(isFollowUp(p(t as string), prev)).toBe(f))
+  test('app-injected events are not typed prompts', () => {
+    const ev = parseLines([user('2026-11-01T10:00:00Z', '<side-sessions-event>None of the sessions…</side-sessions-event>')])
+    expect((ev[0] as any).origin).toBe('peer')
+  })
+})
+
+import { addToTotals, emptyTotals, normalizeAnthropicUsage } from '@sp-ai-workflow/core'
+describe('usage normalisation (adapted from Harnest)', () => {
+  test('missing counters are null, not 0', () => {
+    const r = normalizeAnthropicUsage({ input_tokens: 5, output_tokens: 7 })!
+    expect(r).toMatchObject({ input: 5, output: 7, cacheRead: null, cacheWrite1h: null, inputSemantics: 'exclusive' })
+  })
+  test('no usage at all is unreported and makes totals partial', () => {
+    expect(normalizeAnthropicUsage(undefined)).toBeNull()
+    const t = addToTotals(addToTotals(emptyTotals(), normalizeAnthropicUsage(usage)), null)
+    expect(t).toMatchObject({ reportedAttempts: 1, unreportedAttempts: 1, partial: true, cacheRead: 20000 })
+  })
+  test('a complete report keeps totals whole', () => {
+    expect(addToTotals(emptyTotals(), normalizeAnthropicUsage(usage)).partial).toBe(false)
   })
 })
