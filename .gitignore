@@ -5,3 +5,5 @@ dist/
 # Private data derived from the user's transcripts and live logs. Never commit.
 .local-data/
 .sp-ai-workflow.local.yaml
+# Type files Claude Code writes beside a loaded mod
+**/.claude-plugin/types/
