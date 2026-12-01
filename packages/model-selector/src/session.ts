@@ -120,9 +120,60 @@ export type LiveTask = {
   overrideTag: ModelTier | 'manual' | null
   /** Which classifier decided, and why a backend was skipped or failed (§8.6 point 5: compare backends). */
   backend?: { by: string; asked: string[] | null; fallback: string | null; jevLatencyMs: number | null; jevConfidence: number | null }
+  // ---- r4 measurement fields (§25) ----
+  /** Which arm ran the task: shadow (nothing changed) or p0 (the no-classifier baseline). */
+  arm?: 'shadow' | 'p0'
+  /** The main model P0 ran the task on (null in shadow). */
+  p0Main?: ModelTier | null
+  /** The classifier's would-be route and confidence, logged next to the outcome (§25.3). */
+  classifier?: { route: string; confidence: number; by: string }
+  /** Friction and escalation events (§25.2). */
+  events?: { kind: FrictionKind; detail: string; ts: string }[]
+  editedFiles?: string[]
+  lastTestPassed?: boolean | null
+  headAtEnd?: string | null
 }
 
-export const liveRow = (t: LiveTask, policyVersion: string): TaskCase & { decisionAfterProbe: Decision | null; overrideTag: string | null } => {
+export type FrictionKind = 'retry' | 'override' | 'reask' | 'escalation' | 'escalation-would' | 'risky-path' | 'revert'
+
+/** A tool error's identity: the tool plus its message, numbers and paths stripped (§10.6 "same error twice"). */
+export const errorSignature = (tool: string, text: string): string =>
+  `${tool}:${text.toLowerCase().replace(/\/[\w./-]+/g, '<path>').replace(/\d+/g, '#').replace(/\s+/g, ' ').trim().slice(0, 160)}`
+
+const STOP = new Set('the a an and or to of in on for with is are was be this that it i we you me my our please can could would should do does did what how why'.split(' '))
+/** Significant words of a prompt (for re-ask detection; kept in session state only, never logged). */
+export const significantWords = (text: string): string[] =>
+  [...new Set((text.toLowerCase().match(/[a-z0-9_#.-]{3,}/g) ?? []).filter(w => !STOP.has(w)))].slice(0, 80)
+
+/** Share of the smaller set's words found in the other (≥ 0.6 within 30 min counts as a re-ask, §25.2). */
+export const overlap = (a: readonly string[], b: readonly string[]): number => {
+  if (!a.length || !b.length) return 0
+  const [small, big] = a.length <= b.length ? [a, new Set(b)] : [b, new Set(a)]
+  return small.filter(w => big.has(w)).length / small.length
+}
+
+/** P0's main model for a task (§25.1): Sonnet, raised to Opus only by `#opus` or a risky-path floor. */
+export const p0MainFor = (tag: ModelTier | undefined, riskyFloor: ModelTier | null): ModelTier =>
+  tag === 'opus' || tag === 'fable' || riskyFloor === 'opus' || riskyFloor === 'fable' ? 'opus' : 'sonnet'
+
+/** Subagent types that only read (they run on Haiku under P0). */
+export const isReadOnlyAgent = (subagentType: string): boolean => /^(explore|.*(scout|reader|research|search)).*$/i.test(subagentType)
+
+export const p0Badge = (main: ModelTier, classifierRoute: string, wouldBe: ModelTier, escalated: boolean): string =>
+  `→ P0 · ${NAME[main]} · classifier would: ${classifierRoute} → ${NAME[wouldBe]}${escalated ? ' · advisor Opus engaged' : ''}`
+
+export const p0ContextLine = (main: ModelTier): string =>
+  `SP-AI-Workflow model selector (P0 baseline): this task runs on ${NAME[main]}. ` +
+  'Read-only subagents run on Haiku. Opus is used only via #opus, a risky path, or the advisor after a real failure. The person sees this in a badge.'
+
+/** The note appended to the main loop when an escalation trigger fires (§10.6: a clean restart, not the transcript). */
+export const escalationNote = (reason: string, summary: string): string =>
+  `Escalation (${reason}). Before the next attempt, hand this task to the \`sp-advisor\` subagent (Opus) as a clean restart: ` +
+  `give it the original task and this failure summary, not the conversation. Failure summary: ${summary}`
+
+export type LiveRow = TaskCase & { decisionAfterProbe: Decision | null; overrideTag: string | null; events: NonNullable<LiveTask['events']>; editedFiles: string[] }
+
+export const liveRow = (t: LiveTask, policyVersion: string): LiveRow => {
   const usage = t.steps.reduce(
     (a, s) => ({
       input: a.input + s.usage.input, output: a.output + s.usage.output, cacheRead: a.cacheRead + s.usage.cacheRead,
@@ -140,14 +191,23 @@ export const liveRow = (t: LiveTask, policyVersion: string): TaskCase & { decisi
       mainCalls: t.steps.filter(s => !s.agentId).length, subagentCalls: t.steps.filter(s => s.agentId).length,
       testRuns: t.testRuns, testFailures: t.testFailures, toolErrors: t.toolErrors, actual: t.actual,
       backendBy: t.backend?.by ?? 'rules', backendFallback: t.backend?.fallback ?? '', jevLatencyMs: t.backend?.jevLatencyMs ?? -1,
+      arm: t.arm ?? 'shadow', p0Main: t.p0Main ?? '', classifierRoute: t.classifier?.route ?? '', classifierBy: t.classifier?.by ?? '',
+      friction: (t.events ?? []).filter(e => e.kind !== 'escalation-would' && e.kind !== 'risky-path').length,
+      editedFiles: (t.editedFiles ?? []).length, headAtEnd: t.headAtEnd ?? '',
     },
+    events: t.events ?? [],
+    editedFiles: t.editedFiles ?? [],
     label: null, scope: null, risk: null, clarity: null,
     route: final.route.id,
     routeBy: t.probedDecision ? 'probe' : final.route.by === 'tag' ? 'tag' : final.route.by === 'unsure' ? 'default' : t.backend?.by === 'jev' || t.backend?.by === 'haiku' ? t.backend.by : 'rules',
-    confidence: null, decision: t.decision, decisionAfterProbe: t.probedDecision,
+    confidence: t.classifier?.confidence ?? null, decision: t.decision, decisionAfterProbe: t.probedDecision,
     // A model tag on a task is the person's correction (§15.3).
     gold: null,
-    outcome: { success: null, testsPassed: null, kept: 'unknown', redoCount: 0, escalated: false },
+    outcome: {
+      success: null, testsPassed: t.lastTestPassed ?? null, kept: 'unknown',
+      redoCount: (t.events ?? []).filter(e => e.kind === 'reask').length,
+      escalated: (t.events ?? []).some(e => e.kind === 'escalation'),
+    },
     costUsdList: 0, // priced at ingest, from the catalog
     usage, steps: t.steps, overrideTag: t.overrideTag,
   }

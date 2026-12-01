@@ -20,6 +20,20 @@ export type TaskState = {
   lastAskedUser: boolean
   lastOpen: boolean
   backend: { by: string; asked: string[] | null; fallback: string | null; jevLatencyMs: number | null; jevConfidence: number | null }
+  // r4 measurement and P0 (SPEC §25)
+  arm: 'shadow' | 'p0'
+  p0Main: 'haiku' | 'sonnet' | 'opus' | 'fable' | null
+  classifier: { route: string; confidence: number; by: string }
+  /** Significant words of the opening prompt: session state only, for re-ask detection; never logged. */
+  words: string[]
+  events: { kind: 'retry' | 'override' | 'reask' | 'escalation' | 'escalation-would' | 'risky-path' | 'revert'; detail: string; ts: string }[]
+  editedFiles: string[]
+  lastTestPassed: boolean | null
+  headAtEnd: string | null
+  lastErrorSig: string | null
+  consecutiveErrors: number
+  testFails: Record<string, number>
+  escalated: boolean
 }
 
 declare module 'claude-code' {

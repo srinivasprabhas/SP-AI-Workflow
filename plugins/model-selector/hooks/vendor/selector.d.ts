@@ -39,6 +39,14 @@ export declare function classifyWithBackend(text: string, rules: Prediction, ctx
   jev?: { transport: Transport; apiKey: string | undefined; approved: boolean; sensitiveRepo: boolean; timeoutMs: number }
   haiku?: (text: string, routes: Route[]) => Promise<string | undefined>
 }): Promise<BackendResult>
+export declare function errorSignature(tool: string, text: string): string
+export declare function escalationNote(reason: string, summary: string): string
+export declare function isReadOnlyAgent(subagentType: string): boolean
+export declare function overlap(a: readonly string[], b: readonly string[]): number
+export declare function p0Badge(main: ModelTier, classifierRoute: string, wouldBe: ModelTier, escalated: boolean): string
+export declare function p0ContextLine(main: ModelTier): string
+export declare function p0MainFor(tag: ModelTier | undefined, riskyFloor: ModelTier | null): ModelTier
+export declare function significantWords(text: string): string[]
 export declare const POLICY_TEXT: string
 export declare const UNSURE: number
 export declare function loadPolicy(yamlText: string): LoadedPolicy
@@ -66,4 +74,6 @@ export declare function liveRow(t: {
   actual: ModelTier; decision: Decision; probedDecision: Decision | null; probed: string | null; steps: Step[]
   testRuns: number; testFailures: number; toolErrors: number; overrideTag: ModelTier | 'manual' | null
   backend?: { by: string; asked: string[] | null; fallback: string | null; jevLatencyMs: number | null; jevConfidence: number | null }
+  arm?: 'shadow' | 'p0'; p0Main?: ModelTier | null; classifier?: { route: string; confidence: number; by: string }
+  events?: { kind: string; detail: string; ts: string }[]; editedFiles?: string[]; lastTestPassed?: boolean | null; headAtEnd?: string | null
 }, policyVersion: string): Record<string, unknown>

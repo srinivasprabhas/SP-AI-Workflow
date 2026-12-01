@@ -6712,6 +6712,19 @@ var badgeText = (b) => {
   return `\u2192 ${parts.join(" \xB7 ")}`;
 };
 var contextLine = (d, actual) => `SP-AI-Workflow model selector (shadow mode): this task classifies as ${d.route.id} ${ROUTE_NAMES[d.route.id]}; it would run on ${NAME[d.main]}, but nothing is rerouted \u2014 you are running on ${NAME[actual]}. The person sees this in a badge. No action needed.`;
+var errorSignature = (tool, text) => `${tool}:${text.toLowerCase().replace(/\/[\w./-]+/g, "<path>").replace(/\d+/g, "#").replace(/\s+/g, " ").trim().slice(0, 160)}`;
+var STOP = new Set("the a an and or to of in on for with is are was be this that it i we you me my our please can could would should do does did what how why".split(" "));
+var significantWords = (text) => [...new Set((text.toLowerCase().match(/[a-z0-9_#.-]{3,}/g) ?? []).filter((w) => !STOP.has(w)))].slice(0, 80);
+var overlap = (a, b) => {
+  if (!a.length || !b.length) return 0;
+  const [small, big] = a.length <= b.length ? [a, new Set(b)] : [b, new Set(a)];
+  return small.filter((w) => big.has(w)).length / small.length;
+};
+var p0MainFor = (tag, riskyFloor) => tag === "opus" || tag === "fable" || riskyFloor === "opus" || riskyFloor === "fable" ? "opus" : "sonnet";
+var isReadOnlyAgent = (subagentType) => /^(explore|.*(scout|reader|research|search)).*$/i.test(subagentType);
+var p0Badge = (main, classifierRoute, wouldBe, escalated) => `\u2192 P0 \xB7 ${NAME[main]} \xB7 classifier would: ${classifierRoute} \u2192 ${NAME[wouldBe]}${escalated ? " \xB7 advisor Opus engaged" : ""}`;
+var p0ContextLine = (main) => `SP-AI-Workflow model selector (P0 baseline): this task runs on ${NAME[main]}. Read-only subagents run on Haiku. Opus is used only via #opus, a risky path, or the advisor after a real failure. The person sees this in a badge.`;
+var escalationNote = (reason, summary) => `Escalation (${reason}). Before the next attempt, hand this task to the \`sp-advisor\` subagent (Opus) as a clean restart: give it the original task and this failure summary, not the conversation. Failure summary: ${summary}`;
 var liveRow = (t, policyVersion) => {
   const usage = t.steps.reduce(
     (a, s) => ({
@@ -6746,20 +6759,35 @@ var liveRow = (t, policyVersion) => {
       actual: t.actual,
       backendBy: t.backend?.by ?? "rules",
       backendFallback: t.backend?.fallback ?? "",
-      jevLatencyMs: t.backend?.jevLatencyMs ?? -1
+      jevLatencyMs: t.backend?.jevLatencyMs ?? -1,
+      arm: t.arm ?? "shadow",
+      p0Main: t.p0Main ?? "",
+      classifierRoute: t.classifier?.route ?? "",
+      classifierBy: t.classifier?.by ?? "",
+      friction: (t.events ?? []).filter((e) => e.kind !== "escalation-would" && e.kind !== "risky-path").length,
+      editedFiles: (t.editedFiles ?? []).length,
+      headAtEnd: t.headAtEnd ?? ""
     },
+    events: t.events ?? [],
+    editedFiles: t.editedFiles ?? [],
     label: null,
     scope: null,
     risk: null,
     clarity: null,
     route: final.route.id,
     routeBy: t.probedDecision ? "probe" : final.route.by === "tag" ? "tag" : final.route.by === "unsure" ? "default" : t.backend?.by === "jev" || t.backend?.by === "haiku" ? t.backend.by : "rules",
-    confidence: null,
+    confidence: t.classifier?.confidence ?? null,
     decision: t.decision,
     decisionAfterProbe: t.probedDecision,
     // A model tag on a task is the person's correction (§15.3).
     gold: null,
-    outcome: { success: null, testsPassed: null, kept: "unknown", redoCount: 0, escalated: false },
+    outcome: {
+      success: null,
+      testsPassed: t.lastTestPassed ?? null,
+      kept: "unknown",
+      redoCount: (t.events ?? []).filter((e) => e.kind === "reask").length,
+      escalated: (t.events ?? []).some((e) => e.kind === "escalation")
+    },
     costUsdList: 0,
     // priced at ingest, from the catalog
     usage,
@@ -6890,14 +6918,22 @@ export {
   contextLine,
   decide,
   editedFile,
+  errorSignature,
+  escalationNote,
   fnv1a,
   freshContextSaving,
   isInjected,
+  isReadOnlyAgent,
   liveRow,
   loadPolicy,
+  overlap,
+  p0Badge,
+  p0ContextLine,
+  p0MainFor,
   parseTags,
   parse as parseYaml,
   probe,
   readsAsFollowUp,
+  significantWords,
   tierOf
 };
