@@ -118,6 +118,8 @@ export type LiveTask = {
   testFailures: number
   toolErrors: number
   overrideTag: ModelTier | 'manual' | null
+  /** Which classifier decided, and why a backend was skipped or failed (§8.6 point 5: compare backends). */
+  backend?: { by: string; asked: string[] | null; fallback: string | null; jevLatencyMs: number | null; jevConfidence: number | null }
 }
 
 export const liveRow = (t: LiveTask, policyVersion: string): TaskCase & { decisionAfterProbe: Decision | null; overrideTag: string | null } => {
@@ -134,9 +136,14 @@ export const liveRow = (t: LiveTask, policyVersion: string): TaskCase & { decisi
   return {
     id: t.id, source: 'live', policyVersion, sessionId: t.sessionId, repoId: t.repoId,
     startedAt: t.startedAt, endedAt: t.endedAt, promptExcerpt: t.promptExcerpt,
-    features: { mainCalls: t.steps.filter(s => !s.agentId).length, subagentCalls: t.steps.filter(s => s.agentId).length, testRuns: t.testRuns, testFailures: t.testFailures, toolErrors: t.toolErrors, actual: t.actual },
+    features: {
+      mainCalls: t.steps.filter(s => !s.agentId).length, subagentCalls: t.steps.filter(s => s.agentId).length,
+      testRuns: t.testRuns, testFailures: t.testFailures, toolErrors: t.toolErrors, actual: t.actual,
+      backendBy: t.backend?.by ?? 'rules', backendFallback: t.backend?.fallback ?? '', jevLatencyMs: t.backend?.jevLatencyMs ?? -1,
+    },
     label: null, scope: null, risk: null, clarity: null,
-    route: final.route.id, routeBy: t.probedDecision ? 'probe' : final.route.by === 'tag' ? 'tag' : final.route.by === 'unsure' ? 'default' : 'rules',
+    route: final.route.id,
+    routeBy: t.probedDecision ? 'probe' : final.route.by === 'tag' ? 'tag' : final.route.by === 'unsure' ? 'default' : t.backend?.by === 'jev' || t.backend?.by === 'haiku' ? t.backend.by : 'rules',
     confidence: null, decision: t.decision, decisionAfterProbe: t.probedDecision,
     // A model tag on a task is the person's correction (§15.3).
     gold: null,

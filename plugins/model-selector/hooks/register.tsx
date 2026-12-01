@@ -7,9 +7,9 @@ import type { EngineInterface, Register } from 'claude-code'
 
 import type { TaskState } from '../types'
 import {
-  POLICY_TEXT, badgeText, classifyPrompt, classifyTool, contextLine, decide, editedFile, fnv1a, freshContextSaving,
-  isInjected, liveRow, loadPolicy, parseTags, parseYaml, probe, readsAsFollowUp, tierOf,
-  type Decision, type ModelTier, type Step,
+  JEV_ENDPOINT, POLICY_TEXT, badgeText, classifyPrompt, classifyTool, classifyWithBackend, contextLine, decide, editedFile,
+  fnv1a, freshContextSaving, isInjected, liveRow, loadPolicy, parseTags, parseYaml, probe, readsAsFollowUp, tierOf,
+  type Backend, type BackendResult, type Decision, type ModelTier, type Route, type Step, type Transport,
 } from './vendor/selector.js'
 
 const badge = atom({ plugin: 'model-selector', key: 'badge' } as const, null as string | null)
@@ -22,6 +22,9 @@ type Config = {
   riskyPaths: { re: RegExp; minModel: ModelTier }[]
   logPrompts: boolean
   spoolDir: string | null
+  backend: Backend
+  timeoutMs: number
+  sensitive: boolean
   error: string | null
 }
 
@@ -35,7 +38,7 @@ const globToRe = (g: string): RegExp =>
 
 /** `.sp-ai-workflow.yaml`, validated fail-closed: an unknown key turns the selector off with a reason. */
 export const parseConfig = (text: string | null): Config => {
-  const off: Config = { mode: 'off', riskyPaths: [], logPrompts: false, spoolDir: null, error: null }
+  const off: Config = { mode: 'off', riskyPaths: [], logPrompts: false, spoolDir: null, backend: 'rules', timeoutMs: 1500, sensitive: false, error: null }
   if (text === null) return off
   try {
     const doc = parseYaml(text) as Record<string, any> | null
@@ -48,7 +51,17 @@ export const parseConfig = (text: string | null): Config => {
       if (typeof r?.glob !== 'string' || !TIERS.includes(r?.minModel)) throw new Error('riskyPaths entries need glob and minModel')
       return { re: globToRe(r.glob), minModel: r.minModel as ModelTier }
     })
-    return { mode: ms.mode, riskyPaths, logPrompts: ms.logPrompts === true, spoolDir: typeof ms.spoolDir === 'string' ? ms.spoolDir : null, error: null }
+    const c = ms.classifier ?? {}
+    const unknownC = Object.keys(c).filter(k => !['backend', 'confidence', 'timeoutMs'].includes(k))
+    if (unknownC.length) return { ...off, error: `unknown field classifier.${unknownC.join(', classifier.')} in .sp-ai-workflow.yaml` }
+    const backend = (c.backend ?? 'rules') as Backend
+    if (!['rules', 'haiku', 'jev'].includes(backend)) return { ...off, error: 'classifier.backend must be rules, haiku or jev' }
+    const timeoutMs = c.timeoutMs ?? 1500
+    if (typeof timeoutMs !== 'number' || timeoutMs <= 0 || timeoutMs > 10_000) return { ...off, error: 'classifier.timeoutMs must be 1–10000' }
+    return {
+      mode: ms.mode, riskyPaths, logPrompts: ms.logPrompts === true, spoolDir: typeof ms.spoolDir === 'string' ? ms.spoolDir : null,
+      backend, timeoutMs, sensitive: ms.sensitive === true, error: null,
+    }
   } catch (err) {
     return { ...off, error: `.sp-ai-workflow.yaml: ${String((err as Error)?.message ?? err)}` }
   }
@@ -62,6 +75,45 @@ const floorFor = (paths: string[], cfg: Config): ModelTier | null => {
   return best
 }
 
+/** The Jev network call through the engine's fetch. Built only when the gates have passed. */
+function jevTransport($: EngineInterface): Transport {
+  return async req => {
+    const res = await $.http.fetch(req.url, {
+      method: 'POST',
+      headers: { authorization: `Bearer ${req.apiKey}`, 'content-type': 'application/json' },
+      body: req.body,
+    })
+    return { status: res.status, text: res.text }
+  }
+}
+
+/** Per-user approval record (`~/.sp-ai-workflow/approvals.yaml`: `jev: [<repoId>, …]`). Missing = not approved. */
+async function jevApproved($: EngineInterface, home: string, repoId: string): Promise<boolean> {
+  if (!home) return false
+  try {
+    const doc = parseYaml(await $.fs.read(`${home}/.sp-ai-workflow/approvals.yaml`)) as { jev?: unknown } | null
+    return Array.isArray(doc?.jev) && doc!.jev.includes(repoId)
+  } catch {
+    return false
+  }
+}
+
+/** The configured backend for an unclear prompt; rules-only when the backend is `rules`. */
+async function runBackend($: EngineInterface, text: string, cfg: Config, home: string, repoId: string, failures: number): Promise<BackendResult> {
+  const rules = classifyPrompt(text)
+  const jev = cfg.backend === 'jev'
+    ? {
+        transport: jevTransport($),
+        apiKey: await $.env.get('TYPESAFE_API_KEY'),
+        approved: await jevApproved($, home, repoId),
+        sensitiveRepo: cfg.sensitive,
+        timeoutMs: cfg.timeoutMs,
+      }
+    : undefined
+  const haiku = cfg.backend === 'rules' ? undefined : (t: string, routes: Route[]) => $.model.classify(t, routes, { model: 'haiku' })
+  return classifyWithBackend(text, rules, { backend: cfg.backend, sessionFailures: failures, jev, haiku })
+}
+
 type RowContext = { spoolDir: string | null; sessionId: string; root: string; policyId: string }
 
 /** Write the task's outcome row to the spool (one file per task: $.fs has no append). */
@@ -72,6 +124,7 @@ async function writeRow($: EngineInterface, t: TaskState, ctx: RowContext): Prom
     promptExcerpt: t.promptExcerpt, actual: t.actual, decision: t.decision as Decision,
     probedDecision: t.probedDecision as Decision | null, probed: t.probed, steps: t.steps as Step[],
     testRuns: t.testRuns, testFailures: t.testFailures, toolErrors: t.toolErrors, overrideTag: t.overrideTag,
+    backend: t.backend,
   }, ctx.policyId)
   try {
     await $.fs.write(`${ctx.spoolDir}/${t.id}.json`, JSON.stringify(row))
@@ -86,6 +139,8 @@ export const register: Register = on => {
   let root = ''
   let sessionId = ''
   let spoolDir: string | null = null
+  let home = ''
+  let backendFailures = 0
 
   on('session.start', async ($, e, next) => {
     const r = await next(e)
@@ -100,12 +155,7 @@ export const register: Register = on => {
     cfg = parseConfig(text)
     if (cfg.error) $.ui.toast(`Model selector is off: ${cfg.error}`)
     if (cfg.mode !== 'off') {
-      let home = ''
-      try {
-        home = (await $.process.run(['printenv', 'HOME'])).stdout.trim()
-      } catch {
-        home = ''
-      }
+      home = (await $.env.get('HOME')) ?? ''
       spoolDir = cfg.spoolDir ?? (home ? `${home}/.sp-ai-workflow/spool` : null)
     }
     await $.command.register({ name: 'selector-why', description: 'Show why the model selector chose what it did for the current task' })
@@ -114,10 +164,13 @@ export const register: Register = on => {
 
   on('command.run', { command: 'selector-why' }, async $ => {
     const t = await read($, task)
-    if (!t) return { text: cfg.error ? `Model selector is off: ${cfg.error}` : 'No task classified yet in this session.' }
+    const repo = `Repo id: ${fnv1a(root)} · classifier backend: ${cfg.backend}`
+    if (!t) return { text: [cfg.error ? `Model selector is off: ${cfg.error}` : 'No task classified yet in this session.', repo].join('\n') }
     const d = (t.probedDecision ?? t.decision) as Decision
     const rejected = d.considered.rejected.map(r => `${r.model} (${r.reasons.join(', ')})`).join('; ')
-    return { text: [`Policy ${d.policy} · shadow mode (nothing is rerouted)`, ...d.trace, rejected ? `Rejected: ${rejected}` : '', t.probed ? `Re-checked after the first steps: ${t.probed}` : ''].filter(Boolean).join('\n') }
+    const b = t.backend
+    const backendLine = b.by === 'rules' ? '' : `Classifier: ${b.by}${b.fallback ? ` (fallback: ${b.fallback})` : ''}${b.jevLatencyMs !== null ? ` · Jev ${b.jevLatencyMs} ms` : ''}`
+    return { text: [`Policy ${d.policy} · shadow mode (nothing is rerouted)`, repo, backendLine, ...d.trace, rejected ? `Rejected: ${rejected}` : '', t.probed ? `Re-checked after the first steps: ${t.probed}` : ''].filter(Boolean).join('\n') }
   })
 
   on('prompt.submit', async ($, e, next) => {
@@ -135,7 +188,10 @@ export const register: Register = on => {
     if (prev) await writeRow($, prev, { spoolDir, sessionId, root, policyId: policy.id })
     const actual = tierOf(await $.session.model())
     const conv = Math.max(0, (await read($, lastPromptTokens)) - (await read($, prefixTokens)))
-    const pred = classifyPrompt(text)
+    // Rules first; the configured backend (haiku | jev) only for unclear prompts, with gates and fallback.
+    const br = await runBackend($, text, cfg, home, fnv1a(root), backendFailures)
+    if (br.failed) backendFailures++
+    const pred = br.prediction
     const named = [...text.matchAll(/[\w./-]+\.\w{1,5}\b/g)].map(m => m[0])
     const decision = decide(
       { classification: pred.classification, context: { convTokens: conv, currentModel: actual }, tags: { model: tags.model, manual: tags.manual }, riskyPathFloor: floorFor(named, cfg) },
@@ -148,6 +204,7 @@ export const register: Register = on => {
       promptExcerpt: cfg.logPrompts ? text.slice(0, 200) : '', actual, decision, probedDecision: null, probed: null,
       overrideTag: tags.manual ? 'manual' : tags.model ?? null, steps: [], mainSteps: 0, firstTools: [], readCount: 0,
       testRuns: 0, testFailures: 0, toolErrors: 0, lastAskedUser: false, lastOpen: false,
+      backend: { by: br.by, asked: br.asked, fallback: br.fallback, jevLatencyMs: br.jev?.latencyMs ?? null, jevConfidence: br.jev?.confidence ?? null },
     }
     await update($, task, () => next_)
     const label = badgeText({ decision, actual, mode: tags.manual ? 'manual' : 'shadow', freshHint: fresh })

@@ -2,7 +2,7 @@
 // a fixed hash split into tuning and held-out, and a review sheet for the user.
 import { createHash } from 'node:crypto'
 import type { Clarity, Label, Risk, Route, Scope } from '@sp-ai-workflow/core'
-import { LABELS, ROUTE_NAMES, ROUTES } from '@sp-ai-workflow/core'
+import { LABELS, ROUTE_NAMES, ROUTES, maskSecrets } from '@sp-ai-workflow/core'
 import type { MinedTask } from './mine.ts'
 
 const h = (s: string): string => createHash('sha256').update(s).digest('hex')
@@ -30,23 +30,7 @@ export const sample = (tasks: MinedTask[], n: number): MinedTask[] => {
 }
 
 // Masks likely secrets before any text is shown to a model or written to a review sheet.
-const SECRET_RES: RegExp[] = [
-  /\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}/g,
-  /\bsk-ant-[A-Za-z0-9_-]{10,}/g,
-  /\bgh[pousr]_[A-Za-z0-9]{20,}/g,
-  /\bgithub_pat_[A-Za-z0-9_]{20,}/g,
-  /\bAKIA[0-9A-Z]{16}\b/g,
-  /\bxox[abprs]-[A-Za-z0-9-]{10,}/g,
-  /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g, // JWT
-  /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g,
-  /\b(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+/gi,
-  // A credential mentioned in prose: "<token> this is the password", "the password is <token>".
-  /\S*\d\S*(?=\s+(this|that|it)\s+is\s+(the|my|our)\s+(password|passcode|pin|token|secret)\b)/gi,
-  /\b(password|passcode|pin|token|secret)\s+(is|=|:)\s+\S+/gi,
-  /\b[A-Za-z]+-[A-Za-z0-9]*\d[A-Za-z0-9]*\b(?=[^.\n]{0,40}\bpassword\b)/gi,
-  /\b[A-Za-z0-9+/_-]{40,}\b/g, // long high-entropy-looking strings
-]
-export const redact = (s: string): string => SECRET_RES.reduce((acc, re) => acc.replace(re, '[REDACTED]'), s)
+export const redact = (s: string): string => maskSecrets(s)
 
 const clip = (s: string, n: number): string => {
   const one = redact(s).replace(/\s+/g, ' ').trim()

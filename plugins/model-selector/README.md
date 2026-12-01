@@ -32,6 +32,40 @@ modelSelector:
 - `#opus` / `#sonnet` / `#haiku`: in shadow mode, recorded as your choice, nothing more.
 - `#new`: start a new task.
 
+## Classifier backend (optional, SPEC §8.6)
+Rules always decide first. For prompts the rules find unclear, you can add a second opinion:
+
+```yaml
+modelSelector:
+  classifier: { backend: rules }   # rules (default) | haiku | jev
+```
+
+- **`haiku`:** asks Claude Haiku to pick among the 2–3 likely routes. It uses your Claude plan (about 100 tokens per unclear prompt).
+- **`jev`:** asks TypeSafe AI's Jev decision model (`POST https://api.typesafe.ai/v1/systemone`, model `jev-1.14.0`).
+  - **It sends only** the first 600 characters of the prompt plus the route options, to a third party. TypeSafe states Jev isn't trained on customer requests; check their legal page for retention.
+  - **It is never called** when any of the following holds:
+    - the repo has `sensitive: true`;
+    - the repo isn't approved;
+    - no key is set;
+    - the prompt contains anything that looks like a secret;
+    - it has already failed 3 times this session.
+  - **Any failure falls back:** timeout (`timeoutMs`, default 1500), error, or an answer outside the options goes to Haiku if you chose `jev`, else to unsure → Opus.
+
+**Jev setup** (once you have a key):
+1. Put the key in your environment, never in this repo. For example, in `~/.zshrc`:
+   ```bash
+   export TYPESAFE_API_KEY=...
+   ```
+   Or add it to the `env` block of `~/.claude/settings.json`.
+2. Approve the repo once by listing its id in `~/.sp-ai-workflow/approvals.yaml` (per user, never committed):
+   ```yaml
+   jev:
+     - "<repo id>"   # /selector-why shows this repo's id
+   ```
+3. Set `classifier: { backend: jev }` in the repo's `.sp-ai-workflow.yaml`.
+
+The outcome log records which backend decided, its latency and any fallback reason, so `haiku` and `jev` can be compared on your own tasks before either becomes the default.
+
 ## Run it from this folder
 ```bash
 claude --plugin-dir plugins/model-selector

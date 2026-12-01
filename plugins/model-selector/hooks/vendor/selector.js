@@ -6392,6 +6392,32 @@ var editedFile = (name, input) => {
   return typeof v === "string" ? v : void 0;
 };
 
+// packages/core/src/secrets.ts
+var RULES = [
+  { kind: "api-key", re: /\b(sk|pk|rk)-[A-Za-z0-9_-]{16,}/g },
+  { kind: "anthropic-key", re: /\bsk-ant-[A-Za-z0-9_-]{10,}/g },
+  { kind: "github-token", re: /\bgh[pousr]_[A-Za-z0-9]{20,}/g },
+  { kind: "github-pat", re: /\bgithub_pat_[A-Za-z0-9_]{20,}/g },
+  { kind: "aws-key", re: /\bAKIA[0-9A-Z]{16}\b/g },
+  { kind: "slack-token", re: /\bxox[abprs]-[A-Za-z0-9-]{10,}/g },
+  { kind: "jwt", re: /\beyJ[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}\.[A-Za-z0-9_-]{10,}/g },
+  { kind: "private-key", re: /-----BEGIN [A-Z ]*PRIVATE KEY-----[\s\S]*?-----END [A-Z ]*PRIVATE KEY-----/g },
+  { kind: "assignment", re: /\b(password|passwd|secret|token|api[_-]?key)\s*[:=]\s*\S+/gi },
+  // A credential mentioned in prose: "<token> this is the password", "the password is <token>".
+  { kind: "prose-credential", re: /\S*\d\S*(?=\s+(this|that|it)\s+is\s+(the|my|our)\s+(password|passcode|pin|token|secret)\b)/gi },
+  { kind: "prose-credential", re: /\b(password|passcode|pin|token|secret)\s+(is|=|:)\s+\S+/gi },
+  { kind: "prose-credential", re: /\b[A-Za-z]+-[A-Za-z0-9]*\d[A-Za-z0-9]*\b(?=[^.\n]{0,40}\bpassword\b)/gi },
+  { kind: "high-entropy", re: /\b[A-Za-z0-9+/_-]{40,}\b/g }
+  // long key-like strings (also flags 40-char hashes: fail closed)
+];
+var scanSecrets = (text) => {
+  const hits = [];
+  for (const { kind, re } of RULES) {
+    for (const m of text.matchAll(new RegExp(re.source, re.flags))) hits.push({ kind, index: m.index ?? 0, length: m[0].length });
+  }
+  return hits.sort((a, b) => a.index - b.index);
+};
+
 // packages/model-selector/src/policy.ts
 var MODEL_TIERS = ["haiku", "sonnet", "opus", "fable"];
 var EFFORTS = ["low", "medium", "high", "xhigh", "max"];
@@ -6565,7 +6591,7 @@ var decide = (input, policy) => {
 };
 
 // packages/model-selector/src/classify.ts
-var RULES = [
+var RULES2 = [
   // R1: actions on production, merges of numbered PRs, money custody, design work.
   { route: "R1", weight: 3, re: /\b(merge|apply|deploy|release|turn\b.{0,30}\bon|migrat\w*)\b[^.?!]{0,60}\b(production|prod)\b|\b(production|prod)\b[^.?!]{0,40}\b(merge|deploy|ship|release|migrat\w*)\b/i, why: "action on production", unless: /\b(not|don'?t|do not|never|no)\b[^.?!]{0,25}\b(production|prod)\b/i },
   { route: "R1", weight: 3, re: /\bmerge\b[^.?!]{0,30}#\d+/i, why: "merge a numbered PR" },
@@ -6590,7 +6616,7 @@ var classifyPrompt = (rawText) => {
   const words = (text.match(/\S+/g) ?? []).length;
   const scores = { R1: 0, R2: 0, R3: 0, R4: 0, R5: 0 };
   const reasons = [];
-  for (const r of RULES) {
+  for (const r of RULES2) {
     if (r.re.test(text) && !(r.unless && r.unless.test(text))) {
       scores[r.route] += r.weight;
       reasons.push(`${r.route}+${r.weight} ${r.why}`);
@@ -6708,13 +6734,23 @@ var liveRow = (t, policyVersion) => {
     startedAt: t.startedAt,
     endedAt: t.endedAt,
     promptExcerpt: t.promptExcerpt,
-    features: { mainCalls: t.steps.filter((s) => !s.agentId).length, subagentCalls: t.steps.filter((s) => s.agentId).length, testRuns: t.testRuns, testFailures: t.testFailures, toolErrors: t.toolErrors, actual: t.actual },
+    features: {
+      mainCalls: t.steps.filter((s) => !s.agentId).length,
+      subagentCalls: t.steps.filter((s) => s.agentId).length,
+      testRuns: t.testRuns,
+      testFailures: t.testFailures,
+      toolErrors: t.toolErrors,
+      actual: t.actual,
+      backendBy: t.backend?.by ?? "rules",
+      backendFallback: t.backend?.fallback ?? "",
+      jevLatencyMs: t.backend?.jevLatencyMs ?? -1
+    },
     label: null,
     scope: null,
     risk: null,
     clarity: null,
     route: final.route.id,
-    routeBy: t.probedDecision ? "probe" : final.route.by === "tag" ? "tag" : final.route.by === "unsure" ? "default" : "rules",
+    routeBy: t.probedDecision ? "probe" : final.route.by === "tag" ? "tag" : final.route.by === "unsure" ? "default" : t.backend?.by === "jev" || t.backend?.by === "haiku" ? t.backend.by : "rules",
     confidence: null,
     decision: t.decision,
     decisionAfterProbe: t.probedDecision,
@@ -6729,14 +6765,125 @@ var liveRow = (t, policyVersion) => {
   };
 };
 
+// packages/model-selector/src/backend.ts
+var JEV_ENDPOINT = "https://api.typesafe.ai/v1/systemone";
+var JEV_MODEL = "jev-1.14.0";
+var PAYLOAD_CHARS = 600;
+var SENSITIVE_RAISE = 0.7;
+var ROUTE_CRITERIA = {
+  R1: "Design or architecture decisions, or high-risk work: production changes, migrations, security, money or credentials.",
+  R2: "Read-only: a question, an explanation, a status check or a lookup; no code or files change.",
+  R3: "Mechanical bulk: the same clear change applied across many files (renames, codemods, version bumps).",
+  R4: "Multi-file or unclear: diagnosing an unknown cause, planning, or building something across several places.",
+  R5: "Routine edit: a small, clear change to one or a few files."
+};
+var shortlist = (p) => {
+  const scored = Object.entries(p.scores).filter(([, s]) => s > 0).sort((a, b) => b[1] - a[1]).map(([r]) => r);
+  return scored.length >= 2 ? scored.slice(0, 3) : ["R1", "R2", "R4", "R5"];
+};
+var buildJevRequest = (text, routes) => ({
+  model: JEV_MODEL,
+  state: { request: text.slice(0, PAYLOAD_CHARS), harness: "claude-code" },
+  questions: {
+    route: {
+      type: "choice",
+      instructions: "Which kind of coding task is this request? Pick the closest option.",
+      criteria: Object.fromEntries(routes.map((r) => [r, ROUTE_CRITERIA[r]]))
+    },
+    sensitive: {
+      type: "noul",
+      instructions: "Would carrying out this request change production systems, credentials or permissions, billing, shared infrastructure, or data that cannot be restored?",
+      criteria: { true: "It would change one of those.", false: "It changes none of those." }
+    }
+  }
+});
+var parseJevResponse = (body, routes) => {
+  const a = body?.answers;
+  const choice = a?.route?.choice;
+  if (typeof choice !== "string") return { ok: false, reason: "malformed-response" };
+  if (!routes.includes(choice)) return { ok: false, reason: "answer-outside-options" };
+  const confidence = typeof a.route.confidence === "number" ? a.route.confidence : 0;
+  const probabilities = a.route.probabilities && typeof a.route.probabilities === "object" ? a.route.probabilities : {};
+  const sensitive = typeof a?.sensitive?.noul === "number" ? a.sensitive.noul : null;
+  return { ok: true, answer: { route: choice, confidence, probabilities, sensitive } };
+};
+var gateJev = (g) => {
+  if (g.sensitiveRepo) return { ok: false, reason: "repo-marked-sensitive" };
+  if (!g.approved) return { ok: false, reason: "repo-not-approved" };
+  if (!g.apiKey) return { ok: false, reason: "no-api-key" };
+  if (g.sessionFailures >= 3) return { ok: false, reason: "skipped-after-3-failures" };
+  const hits = scanSecrets(g.payloadText);
+  if (hits.length) return { ok: false, reason: `secret-in-payload:${[...new Set(hits.map((h) => h.kind))].join(",")}` };
+  return { ok: true };
+};
+var withTimeout = (p, ms) => Promise.race([p, new Promise((_, reject) => setTimeout(() => reject(new Error("timeout")), ms))]);
+var asPrediction = (base, route, confidence, reason) => ({
+  ...base,
+  route,
+  confidence,
+  reasons: [...base.reasons, reason],
+  classification: asClassification(route, confidence)
+});
+var classifyWithBackend = async (text, rules, ctx) => {
+  const base = { prediction: rules, by: "rules", asked: null, jev: null, fallback: null, failed: false };
+  if (rules.confidence >= UNSURE || ctx.backend === "rules") return rules.confidence >= UNSURE ? base : { ...base, by: "unsure" };
+  const routes = shortlist(rules);
+  let fallback = null;
+  let failed = false;
+  if (ctx.backend === "jev" && ctx.jev) {
+    const payload = buildJevRequest(text, routes);
+    const gate = gateJev({ ...ctx.jev, payloadText: payload.state.request, sessionFailures: ctx.sessionFailures });
+    if (!gate.ok) fallback = gate.reason;
+    else {
+      const now = ctx.now ?? (() => Date.now());
+      const t0 = now();
+      try {
+        const res = await withTimeout(ctx.jev.transport({ url: JEV_ENDPOINT, apiKey: ctx.jev.apiKey, body: JSON.stringify(payload) }), ctx.jev.timeoutMs);
+        if (res.status !== 200) throw new Error(`http-${res.status}`);
+        const parsed = parseJevResponse(JSON.parse(res.text), routes);
+        if (!parsed.ok) throw new Error(parsed.reason);
+        const a = parsed.answer;
+        const route = a.sensitive !== null && a.sensitive >= SENSITIVE_RAISE ? "R1" : a.route;
+        const why = route === a.route ? `jev \u2192 ${a.route} (${a.confidence.toFixed(2)})` : `jev \u2192 ${a.route}, raised to R1: sensitive ${a.sensitive.toFixed(2)}`;
+        return {
+          prediction: asPrediction(rules, route, Math.max(UNSURE, a.confidence), why),
+          by: "jev",
+          asked: routes,
+          jev: { latencyMs: now() - t0, confidence: a.confidence, sensitive: a.sensitive },
+          fallback: null,
+          failed: false
+        };
+      } catch (err) {
+        fallback = `jev-failed:${err.message}`;
+        failed = true;
+      }
+    }
+  }
+  if ((ctx.backend === "haiku" || ctx.backend === "jev") && ctx.haiku) {
+    try {
+      const label = await ctx.haiku(text, routes);
+      if (label && routes.includes(label)) {
+        return { prediction: asPrediction(rules, label, UNSURE, `haiku \u2192 ${label}`), by: "haiku", asked: routes, jev: null, fallback, failed };
+      }
+      fallback = fallback ?? "haiku-no-answer";
+    } catch (err) {
+      fallback = fallback ?? `haiku-failed:${err.message}`;
+    }
+  }
+  return { prediction: rules, by: "unsure", asked: routes, jev: null, fallback: fallback ?? `${ctx.backend}-unavailable`, failed };
+};
+
 // plugins/model-selector/src/entry.ts
 var POLICY_TEXT = model_selector_policy_default;
 export {
+  JEV_ENDPOINT,
+  JEV_MODEL,
   POLICY_TEXT,
   UNSURE,
   badgeText,
   classifyPrompt,
   classifyTool,
+  classifyWithBackend,
   contextLine,
   decide,
   editedFile,

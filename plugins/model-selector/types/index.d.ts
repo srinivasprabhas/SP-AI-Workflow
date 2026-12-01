@@ -19,6 +19,7 @@ export type TaskState = {
   toolErrors: number
   lastAskedUser: boolean
   lastOpen: boolean
+  backend: { by: string; asked: string[] | null; fallback: string | null; jevLatencyMs: number | null; jevConfidence: number | null }
 }
 
 declare module 'claude-code' {

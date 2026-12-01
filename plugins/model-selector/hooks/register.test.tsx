@@ -1,17 +1,32 @@
 import { expect, test } from 'claude-code/testing'
+import { fnv1a } from './vendor/selector.js'
 
 // Hooks registered here sit beneath the mod and stand for the engine.
 const SHADOW = 'modelSelector:\n  mode: shadow\n  spoolDir: /spool\n  riskyPaths:\n    - { glob: "db/migrations/**", minModel: opus }\n'
 
-type Seen = { steps: { model: string; effort: unknown }[]; submits: { text: string; context?: readonly string[] }[]; writes: { path: string; text: string }[]; toasts: string[] }
+type Seen = {
+  steps: { model: string; effort: unknown }[]; submits: { text: string; context?: readonly string[] }[]
+  writes: { path: string; text: string }[]; toasts: string[]; fetches: { url: string; auth?: string; body?: string }[]; classifies: number
+}
+type Opts = { env?: Record<string, string>; approvals?: string; fetch?: (url: string) => unknown; classify?: string }
 
-const engine = (on: any, config: string | null): Seen => {
-  const seen: Seen = { steps: [], submits: [], writes: [], toasts: [] }
+const engine = (on: any, config: string | null, opts: Opts = {}): Seen => {
+  const seen: Seen = { steps: [], submits: [], writes: [], toasts: [], fetches: [], classifies: 0 }
+  const env: Record<string, string> = { HOME: '/home/u', ...opts.env }
+  on('env.get', (_$: unknown, e: any) => ({ value: env[e.name] }))
+  on('http.fetch', (_$: unknown, e: any) => {
+    seen.fetches.push({ url: e.url, auth: e.init?.headers?.authorization, body: e.init?.body })
+    return opts.fetch ? opts.fetch(e.url) : { deny: 'no network in tests' }
+  })
+  on('model.classify', () => { seen.classifies++; return { value: opts.classify } })
   on('session.start', (_$: unknown, e: any) => ({ cwd: e.cwd }))
   on('session.root', () => ({ value: '/repo' }))
   on('session.id', () => ({ value: 'sess-1' }))
   on('session.model', () => ({ value: 'claude-opus-5-5' }))
-  on('fs.read', () => (config === null ? { deny: 'ENOENT: no such file' } : { value: config }))
+  on('fs.read', (_$: unknown, e: any) => {
+    if (String(e.path).endsWith('approvals.yaml')) return opts.approvals ? { value: opts.approvals } : { deny: 'ENOENT: no such file' }
+    return config === null ? { deny: 'ENOENT: no such file' } : { value: config }
+  })
   on('fs.write', (_$: unknown, e: any) => { seen.writes.push({ path: e.path, text: e.text }); return { value: undefined } })
   on('process.run', () => ({ value: { exitCode: 0, stdout: '/home/u\n', stderr: '', isStdoutTruncated: false, isStderrTruncated: false } }))
   on('command.register', () => ({ value: { command: 'selector-why' } }))
@@ -98,4 +113,70 @@ test('an unknown config field turns the selector off and says why (fail-closed)'
   expect(seen.toasts.join(' ')).toContain('unknown field turbo')
   await submit($, 'remove the banner')
   expect(seen.submits[0]?.context).toBeUndefined()
+})
+
+// ---- Jev backend (SPEC r3 §8.6): fixtures only, no network ----------------------------------------
+const JEV = SHADOW.replace('  mode: shadow\n', '  mode: shadow\n  classifier: { backend: jev, timeoutMs: 300 }\n')
+const UNCLEAR = 'the account is ready'
+const jevOk = (choice: string) => ({ value: { status: 200, ok: true, headers: {}, text: JSON.stringify({ model: 'jev-1.14.0', answers: { route: { type: 'choice', choice, confidence: 0.88, probabilities: { [choice]: 0.9 } }, sensitive: { type: 'noul', noul: 0.04 } }, usage: { input_tokens: 400, output_tokens: 2 } }) } })
+const badgeOn = async ($: any) => {
+  const ui = await $.ui.mount({ plugin: 'model-selector', surface: 'terminal', component: 'AbovePrompt', props: {} as any })
+  const row = await ui.find({ type: 'Text', text: /shadow/ })
+  await ui.unmount()
+  return row?.text ?? ''
+}
+// The approvals file lists repo ids (fnv1a of the repo root), computed the way the mod does.
+const repoApproval = async (): Promise<string> => `jev:\n  - "${fnv1a('/repo')}"\n`
+
+test('jev with no API key: no network call, falls back (to Haiku, as configured) and logs why', async ($, on) => {
+  const seen = engine(on, JEV, { approvals: await repoApproval(), classify: 'R2' })
+  await start($)
+  await submit($, UNCLEAR)
+  expect(seen.fetches).toHaveLength(0)
+  expect(seen.classifies).toBe(1)
+  await step($, 0)
+  await $.turn.complete({ turnId: 't1', reason: 'answer', answer: 'done' } as any)
+  const row = JSON.parse(seen.writes.at(-1)!.text)
+  expect(row.features).toMatchObject({ backendBy: 'haiku', backendFallback: 'no-api-key' })
+})
+
+test('jev on a repo marked sensitive: never called, even with a key and approval', async ($, on) => {
+  const seen = engine(on, JEV.replace('  mode: shadow\n', '  mode: shadow\n  sensitive: true\n'), { env: { TYPESAFE_API_KEY: 'test-key' }, approvals: await repoApproval(), fetch: () => jevOk('R5') })
+  await start($)
+  await submit($, UNCLEAR)
+  expect(seen.fetches).toHaveLength(0)
+})
+
+test('jev without the per-repo approval: never called', async ($, on) => {
+  const seen = engine(on, JEV, { env: { TYPESAFE_API_KEY: 'test-key' }, fetch: () => jevOk('R5') })
+  await start($)
+  await submit($, UNCLEAR)
+  expect(seen.fetches).toHaveLength(0)
+})
+
+test('jev approved, with a key: one call to TypeSafe with a bearer key, and its route reaches the badge', async ($, on) => {
+  const seen = engine(on, JEV, { env: { TYPESAFE_API_KEY: 'test-key' }, approvals: await repoApproval(), fetch: () => jevOk('R5') })
+  await start($)
+  await submit($, UNCLEAR)
+  expect(seen.fetches).toHaveLength(1)
+  expect(seen.fetches[0]).toMatchObject({ url: 'https://api.typesafe.ai/v1/systemone', auth: 'Bearer test-key' })
+  expect(JSON.parse(seen.fetches[0]!.body!).state.request).toBe(UNCLEAR)
+  expect(await badgeOn($)).toContain('R5 routine-edit')
+  // Shadow mode still: the request goes out unchanged.
+  await step($, 0)
+  expect(seen.steps.at(-1)).toEqual({ model: 'claude-opus-5-5', effort: 'high' })
+})
+
+test('jev failing (network refused): falls back to unsure → Opus, routing never breaks', async ($, on) => {
+  const seen = engine(on, JEV.replace('backend: jev', 'backend: jev'), { env: { TYPESAFE_API_KEY: 'test-key' }, approvals: await repoApproval() })
+  await start($)
+  await submit($, UNCLEAR)
+  expect(seen.fetches).toHaveLength(1)
+  expect(await badgeOn($)).toContain('unsure → Opus')
+})
+
+test('an unknown classifier field turns the selector off (fail-closed)', async ($, on) => {
+  const seen = engine(on, SHADOW.replace('  mode: shadow\n', '  mode: shadow\n  classifier: { backend: jev, apiKey: oops }\n'))
+  await start($)
+  expect(seen.toasts.join(' ')).toContain('unknown field classifier.apiKey')
 })

@@ -5,7 +5,7 @@ import policyText from '../../../policy/model-selector.policy.yaml'
 
 export {
   classifyPrompt, probe, decide, loadPolicy, fnv1a, parseTags, readsAsFollowUp, isInjected, tierOf,
-  badgeText, contextLine, liveRow, freshContextSaving, UNSURE,
+  badgeText, contextLine, liveRow, freshContextSaving, UNSURE, classifyWithBackend, JEV_ENDPOINT, JEV_MODEL,
 } from '../../../packages/model-selector/src/index.ts'
 export { classifyTool, editedFile } from '../../../packages/core/src/tools.ts'
 export { parse as parseYaml } from 'yaml'

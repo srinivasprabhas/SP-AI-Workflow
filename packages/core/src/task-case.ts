@@ -85,7 +85,7 @@ export type TaskCase = {
   risk: Risk | null
   clarity: Clarity | null
   route: Route | null
-  routeBy: 'rules' | 'haiku' | 'probe' | 'tag' | 'default' | null
+  routeBy: 'rules' | 'haiku' | 'jev' | 'probe' | 'tag' | 'default' | null
   confidence: number | null
   decision: unknown | null
   // Gold labels (human, Claude-proposed, or a user override)

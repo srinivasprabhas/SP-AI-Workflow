@@ -726,6 +726,21 @@ SP-AI-Workflow/
 10. **Packaging:** marketplace, README, MIT license (once confirmed), private repo release (once approved).
 
 **Jev backend (§8.6), r3 addition, independent of steps 5–10:**
+
+**J1 done (2026-12-01).** Endpoint and shapes were verified from TypeSafe's API reference (docs.typesafe.ai/api, /primitives/choice, /models):
+- `POST https://api.typesafe.ai/v1/systemone`, with `Authorization: Bearer $TYPESAFE_API_KEY`;
+- `questions` is a map of names to question objects;
+- a Choice answer carries `choice`, `confidence` and `probabilities`;
+- pinned model `jev-1.14.0`.
+
+What was built:
+- the `rules | haiku | jev` backend (`packages/model-selector/src/backend.ts`) and a shared secret scanner (`packages/core/src/secrets.ts`);
+- the mod wiring: config fields, an approvals file, the key read from the environment, and the call via `$.http.fetch`;
+- 19 new unit tests and 6 new plugin tests, all on fixtures.
+
+No network call was made. Not built yet: an in-session approval prompt (`$.ui.ask`); approval is a per-user file for now.
+
+The J1 plan was:
 - **J1.** Verify Jev's decision endpoint, request shape, key source and data-retention terms from TypeSafe's docs (reading only).
   - Then build the `jev` backend behind the gates and fallback, with recorded fixtures and no network calls.
   - Plugin tests cover: timeout → fallback, error → fallback, sensitive repo → never called, secret in payload → never called, floors applied after the answer.
