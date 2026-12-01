@@ -10,6 +10,7 @@ import { renderReport, summarize } from './report.ts'
 import { loadPolicy } from '@sp-ai-workflow/model-selector'
 import type { LabelledTask } from './counterfactual.ts'
 import { renderEval } from './eval-report.ts'
+import { renderClassifierEval } from './classifier-eval.ts'
 
 const loadTasks = (dir: string): MinedTask[] =>
   readFileSync(join(dir, 'tasks.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as MinedTask)
@@ -81,6 +82,15 @@ if (cmd === 'mine') {
   const all = readFileSync(join(dir, 'labelled.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as LabelledTask)
   const out = renderEval(all.filter(t => split === 'all' || t.split === split), policy, split)
   writeFileSync(join(dir, `eval-${split}.md`), out)
+  console.log(out)
+} else if (cmd === 'eval-classifier') {
+  // Rules classifier (+ probe) against the accepted labels. Run --split heldout once, for the go/no-go.
+  const dir = resolve(arg('out', '.local-data/dataset'))
+  const split = arg('split', 'tuning')
+  const policy = loadPolicy(readFileSync(resolve(arg('policy', 'policy/model-selector.policy.yaml')), 'utf8'))
+  const all = readFileSync(join(dir, 'labelled.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as LabelledTask)
+  const out = renderClassifierEval(all.filter(t => t.split === split), policy, split)
+  writeFileSync(join(dir, `eval-classifier-${split}.md`), out)
   console.log(out)
 } else if (cmd === 'carry-labels') {
   // After a re-mine, move labels from old task ids to new ones by the opening prompt (startedAt + excerpt).

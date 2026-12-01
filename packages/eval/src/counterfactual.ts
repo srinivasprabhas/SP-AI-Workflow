@@ -68,7 +68,12 @@ const subagentRoles = (t: LabelledTask): Map<string, 'scout' | 'worker'> => {
 
 const opusCost = (t: LabelledTask): number => t.steps.reduce((a, s) => a + stepCost(s, 'opus'), 0)
 
-export const evaluateTask = (t: LabelledTask, policyName: PolicyName, policy: LoadedPolicy, rho: Rho): TaskResult | null => {
+export type EvalOptions = {
+  /** Where routes come from: the accepted labels (oracle) or the classifier. Default: oracle. */
+  classify?: (t: LabelledTask) => Classification
+}
+
+export const evaluateTask = (t: LabelledTask, policyName: PolicyName, policy: LoadedPolicy, rho: Rho, opts: EvalOptions = {}): TaskResult | null => {
   if (t.gold.success === null) return null
   const s0 = t.gold.success ? 1 : 0
   const base = { id: t.id, route: t.gold.route }
@@ -87,7 +92,7 @@ export const evaluateTask = (t: LabelledTask, policyName: PolicyName, policy: Lo
   // selector / delegate-only: decide() on the oracle classification, every route treated as enabled.
   const sessionModel: ModelTier = policyName === 'selector-sonnet-session' ? 'sonnet' : 'opus'
   const d = decide(
-    { classification: goldClassification(t), context: { convTokens: Number(t.features.convAtStart), currentModel: sessionModel } },
+    { classification: (opts.classify ?? goldClassification)(t), context: { convTokens: Number(t.features.convAtStart), currentModel: sessionModel } },
     policy,
   )
   const main: ModelTier = policyName === 'delegate-only' ? 'opus' : d.main
@@ -114,10 +119,10 @@ export const evaluateTask = (t: LabelledTask, policyName: PolicyName, policy: Lo
 
 export type PolicyScore = { policy: PolicyName; tasks: number; cost: number; successes: number; costPerSuccess: number }
 
-export const score = (tasks: LabelledTask[], policyName: PolicyName, policy: LoadedPolicy, rho: Rho, route?: Route): PolicyScore => {
+export const score = (tasks: LabelledTask[], policyName: PolicyName, policy: LoadedPolicy, rho: Rho, route?: Route, opts: EvalOptions = {}): PolicyScore => {
   const rs = tasks
     .filter(t => !route || t.gold.route === route)
-    .map(t => evaluateTask(t, policyName, policy, rho))
+    .map(t => evaluateTask(t, policyName, policy, rho, opts))
     .filter((r): r is TaskResult => r !== null)
   const cost = rs.reduce((a, r) => a + r.cost, 0)
   const successes = rs.reduce((a, r) => a + r.success, 0)
@@ -125,10 +130,10 @@ export const score = (tasks: LabelledTask[], policyName: PolicyName, policy: Loa
 }
 
 /** The ρ (same for Sonnet, Haiku and scouts) at which a policy ties always-Opus; null if it never does in [0.3, 1]. */
-export const breakEvenRho = (tasks: LabelledTask[], policyName: PolicyName, policy: LoadedPolicy, route?: Route): number | null => {
+export const breakEvenRho = (tasks: LabelledTask[], policyName: PolicyName, policy: LoadedPolicy, route?: Route, opts: EvalOptions = {}): number | null => {
   const gap = (r: number) => {
     const rho = { sonnet: r, haiku: r, scout: r }
-    return score(tasks, policyName, policy, rho, route).costPerSuccess - score(tasks, 'always-opus', policy, rho, route).costPerSuccess
+    return score(tasks, policyName, policy, rho, route, opts).costPerSuccess - score(tasks, 'always-opus', policy, rho, route).costPerSuccess
   }
   if (gap(1) >= 0) return null // not cheaper even when it never fails
   let lo = 0.3
