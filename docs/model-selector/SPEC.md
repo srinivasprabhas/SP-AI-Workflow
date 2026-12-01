@@ -679,3 +679,35 @@ If step 3's offline go/no-go fails, stop after step 4. Shadow, badge and the fre
 11. **Definition of success:** is "tests pass (if any) + kept 24 h + no redo" right? Should a commit be required?
 12. **`/clear` hint:** is a `↻ fresh` hint in the badge for new tasks in long conversations welcome?
 13. **First external harness:** OpenCode or Kilo Code?
+
+---
+
+## Appendix A. Borrowed from Harnest (implementation techniques)
+
+- **Source:** Harnest, `/Users/prabhas/Desktop/Prabhas/Harnest/harnest`, local HEAD `c08dc5e`. MIT licence, © 2026 Harsha Nanda. Read only; never edited from here.
+- **Attribution:** any file that copies or adapts Harnest code keeps its copyright notice in a header comment, and the README credits Harnest.
+- **No decision changes:** none of these change an approved decision; they are techniques applied at the build step shown.
+
+| # | Technique | Harnest source | Where it applies here | Build step |
+|---|---|---|---|---|
+| 1 | Hard filters with reason codes, then scoring, plus a full **explanation object**: selected, score breakdown, rejected[] with reasons, ranked routes. Tests assert on the explanation. **Not** its additive magic bonuses: use lexicographic order or normalised scores. | `src/routing-policy.mjs` 428–486, 545–578, 736–761; `test/routing-pressure.test.mjs` 24–51, `test/routing-tiers.test.mjs` | Route → model decision; feeds the badge, the log `decision_json` and `spw explain` | 2–3 (decision core), 4 (badge and log) |
+| 2 | Vocabulary that keeps classification apart from model choice (tiers and difficulties never name a model). **Derived effort** = the higher of tier and difficulty, capped at `high`; `xhigh`/`max` only when asked. **Source order:** explicit > policy > derived. | `src/routing-policy.mjs` 11–34, 42–56, 610–639 | Route table effort column (§11.4 Branch A); tags > policy > derived | 2–3, 7 |
+| 3 | Curated catalog shape: regex family rows, first match wins, a dated evidence comment per row, a neutral default for unknown models. Structure only, not the numbers. | `src/routing-presets.mjs` 29–91 | `catalog/models.yaml` (§18) | 8 |
+| 4 | **Latest-in-family resolver** (pure, about 70 lines): never downgrades, keeps free-only, requires the effort capability, refuses when ambiguous. Adapted with attribution. | `src/model-selection.mjs` 12–74; `test/model-selection.test.mjs` | Catalog aliases follow new releases without a hand-kept "latest" table | 8 |
+| 5 | **Usage normalisation:** `null` = not reported (never 0); inclusive vs exclusive cache semantics recorded per provider; totals carry a `partial` flag and counts of reported and unreported attempts. Nearly verbatim is fine, with attribution. | `src/usage.mjs` 56–242 | `Usage` in `task_case.steps` and outcome rows (§15.2). Today's `Usage` uses 0; revise before the evaluator. | 2 (schema revision), 4 (live log) |
+| 6 | External and free-model gates evaluated **per request, never stored**. Handle both `-free` and OpenRouter's `:free` suffix (Harnest's `/-free$/` misses the latter). | `src/routing-policy.mjs` 35–41, 457–479 | §19.2 gates | 9 |
+| 7 | **Safe settings writes:** sha256 revision check, lock dir, atomic temp+rename, validate before publishing, keep the last valid policy on a bad edit, and a no-inference `preview` dry-run. | `src/routing-settings.mjs` 30–33, 126–199, 203–282; `scripts/policy-store.mjs` 11–45; `src/routing.mjs` 137–167 | `.sp-ai-workflow.yaml`, the policy file and version, `route-state.yaml` (automatic rollback), `approvals.yaml` | 4, 6, 9 |
+| 8 | **Fail-closed config validation:** unknown fields are rejected. | `src/routing-policy.mjs` 290–293; `src/routing-preferences.mjs` 176–177 | Config and policy loaders | 2 (policy file), 4 (repo config) |
+| 9 | **Precedence stated simply:** user file → project file → request, later wins, merge semantics documented. **Not** its 6 scopes or the in-process resolver. | `skills/handoff/references/routing-precedence.md` | §5 config layering (user → repo → `.local` → tags) | 4 |
+
+**Deliberately not borrowed:**
+- the keyword-substring classifier;
+- the JSON-length ÷ 4 token estimate;
+- static ratings with no outcome learning;
+- sideways failover (ours is a single escalation, §10.6);
+- dollar budgets on subscriptions;
+- its rating numbers;
+- the legacy `model-families.mjs` and `model-freshness.mjs`;
+- plan-quota detection (no signal for it).
+
+The work-handoff pieces (catalog probes, harness flag mappings, the Codex quota probe, the write-guard hook, receipts) belong to the handoff and orchestration blocks, planned in a separate session. They are not built here.
