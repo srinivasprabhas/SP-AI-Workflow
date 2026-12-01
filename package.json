@@ -2,6 +2,7 @@
   "name": "sp-ai-workflow",
   "private": true,
   "version": "0.0.0",
+  "license": "MIT",
   "description": "Workflow blocks for AI coding (model selector, sub-agent spawning, orchestration, planning, context, evaluation).",
   "type": "module",
   "workspaces": [

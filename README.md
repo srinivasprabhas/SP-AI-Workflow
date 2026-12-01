@@ -52,4 +52,4 @@ Some techniques and code are adapted from **[Harnest](https://github.com/harshan
 Each adapted file keeps the notice in its header. [SPEC.md Appendix A](docs/model-selector/SPEC.md) lists every borrowed technique and the build step that uses it.
 
 ## License
-To be confirmed (MIT expected).
+[MIT](LICENSE), Copyright (c) 2026 Prabhas. Code adapted from Harnest keeps Harnest's own MIT notice (see Credits).
