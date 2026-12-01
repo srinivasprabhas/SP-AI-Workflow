@@ -66,3 +66,12 @@ test('summary per arm and route, with cost per success', () => {
   expect(p0.costPerSuccess).toBeCloseTo(0.04, 6)
   expect(cells.find(c => c.arm === 'shadow')?.route).toBe('R2')
 })
+
+import { p0Guard } from '../src/spool.ts'
+test('P0 guard flags a route >10 points below its Opus reference only with n ≥ 30', () => {
+  const cell = (decided: number, successes: number) => ({ route: 'R4', arm: 'p0', n: decided, decided, successes, ci: { p: successes / decided, lo: 0, hi: 1 }, cost: 0, costPerSuccess: 0, friction: 0, escalations: 0 })
+  const ref = { R4: { k: 19, n: 20, source: 'historical labels, optimistic' } }
+  expect(p0Guard([cell(30, 24)], ref)).toEqual([{ route: 'R4', p0: 0.8, reference: 0.95, gapPp: 15, n: 30, source: 'historical labels, optimistic' }])
+  expect(p0Guard([cell(29, 20)], ref)).toEqual([]) // not enough data yet
+  expect(p0Guard([cell(30, 27)], ref)).toEqual([]) // within 10 points
+})

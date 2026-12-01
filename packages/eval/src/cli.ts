@@ -12,7 +12,7 @@ import type { LabelledTask } from './counterfactual.ts'
 import { renderEval } from './eval-report.ts'
 import { renderClassifierEval } from './classifier-eval.ts'
 import { execFileSync } from 'node:child_process'
-import { loadSpool, renderSpoolReport, runKeptCheck, summarizeSpool, type Git } from './spool.ts'
+import { loadSpool, p0Guard, renderSpoolReport, runKeptCheck, summarizeSpool, type Git, type Reference } from './spool.ts'
 import { claudeCliExecutor, estimate as estimatePaired, loadTasks as loadPairedTasks, renderPaired, runPaired } from './paired.ts'
 
 const loadTasks = (dir: string): MinedTask[] =>
@@ -110,8 +110,25 @@ if (cmd === 'mine') {
   if (cmd === 'kept-check') {
     console.log(`updated ${runKeptCheck(spool, git)} spool rows in ${spool}`)
   } else {
-    const out = renderSpoolReport(summarizeSpool(loadSpool(spool)), new Date().toISOString())
     const dir = resolve(arg('out', '.local-data/dataset'))
+    const cells = summarizeSpool(loadSpool(spool))
+    // Opus reference per route: shadow-arm rows (sessions on Opus) where there are 30+, else the
+    // historical labelled set (all Opus; its success labels are Claude-proposed and optimistic).
+    const reference: Reference = {}
+    for (const c of cells) if (c.arm === 'shadow' && c.decided >= 30) reference[c.route] = { k: c.successes, n: c.decided, source: 'shadow arm' }
+    try {
+      const labelled = readFileSync(join(dir, 'labelled.jsonl'), 'utf8').trim().split('\n').map(l => JSON.parse(l) as LabelledTask)
+      for (const t of labelled) {
+        if (t.gold.success === null || reference[t.gold.route]?.source === 'shadow arm') continue
+        const r = (reference[t.gold.route] ??= { k: 0, n: 0, source: 'historical labels, optimistic' })
+        r.n++
+        if (t.gold.success) r.k++
+      }
+    } catch {
+      // no labelled set: the guard has no reference for those routes
+    }
+    const note = `Threshold: a route is flagged when P0's success is more than 10 points below its Opus reference, with at least 30 decided P0 tasks. It only reports; nothing is switched back automatically (open question Q23). References: ${Object.entries(reference).map(([r, v]) => `${r} ${v.k}/${v.n} (${v.source})`).join(', ') || 'none'}.`
+    const out = renderSpoolReport(cells, new Date().toISOString(), p0Guard(cells, reference), note)
     mkdirSync(dir, { recursive: true })
     writeFileSync(join(dir, 'spool-report.md'), out)
     console.log(out)

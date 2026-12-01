@@ -117,7 +117,27 @@ export const runKeptCheck = (dir: string, git: Git, now = Date.now()): number =>
   return changed
 }
 
-export const renderSpoolReport = (cells: Cell[], generatedAt: string): string => {
+/** Success per route under Opus, as a reference for the P0 guard (historical labels, or shadow-arm rows). */
+export type Reference = Record<string, { k: number; n: number; source: string }>
+
+export type GuardFlag = { route: string; p0: number; reference: number; gapPp: number; n: number; source: string }
+
+/**
+ * §25 Q23 guard, report-only: flag a route where P0's success is more than `thresholdPp` points below
+ * the Opus reference, once P0 has at least `minN` decided tasks there. It never switches anything back:
+ * automatic rollback waits for the user's answer to Q23.
+ */
+export const p0Guard = (cells: Cell[], reference: Reference, thresholdPp = 10, minN = 30): GuardFlag[] =>
+  cells
+    .filter(c => c.arm === 'p0' && c.decided >= minN && reference[c.route] && reference[c.route]!.n > 0)
+    .map(c => {
+      const ref = reference[c.route]!
+      const refP = ref.k / ref.n
+      return { route: c.route, p0: c.ci.p, reference: refP, gapPp: Math.round((refP - c.ci.p) * 100), n: c.decided, source: ref.source }
+    })
+    .filter(f => f.gapPp > thresholdPp)
+
+export const renderSpoolReport = (cells: Cell[], generatedAt: string, flags: GuardFlag[] = [], guardNote = ''): string => {
   const pct = (x: number) => (Number.isFinite(x) ? `${(100 * x).toFixed(0)}%` : '—')
   const usd = (x: number) => (Number.isFinite(x) ? `$${x.toFixed(2)}` : '—')
   return [
@@ -130,5 +150,12 @@ export const renderSpoolReport = (cells: Cell[], generatedAt: string): string =>
     ...cells.map(c => `| ${c.arm} | ${c.route} | ${c.n} | ${c.decided} | ${pct(c.ci.p)} | ${pct(c.ci.lo)}–${pct(c.ci.hi)} | ${c.friction} | ${c.escalations} | ${usd(c.costPerSuccess)} |`),
     '',
     'A route needs n ≥ 30 decided tasks before any decision (§25.5). With fewer, read the interval, not the point estimate.',
+    '',
+    '## P0 guard (report-only)',
+    '',
+    guardNote,
+    flags.length
+      ? flags.map(f => `- **${f.route}: P0 ${(100 * f.p0).toFixed(0)}% vs Opus reference ${(100 * f.reference).toFixed(0)}% (${f.source}), ${f.gapPp} pp lower, n = ${f.n}.** Decide whether to send this route back to Opus (set \`mode: shadow\` to stop P0 entirely).`).join('\n')
+      : '- No route is more than 10 points below its Opus reference with n ≥ 30 decided P0 tasks.',
   ].join('\n') + '\n'
 }
