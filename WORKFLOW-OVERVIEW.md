@@ -79,7 +79,7 @@ sequenceDiagram
     CC->>Mod: prompt.submit
     Mod->>Core: prompt + repo signals (files, diff size, risky paths, tests)
     Core-->>Mod: task label, route, model, effort, reason
-    Mod->>CC: add context ("you are Sonnet; route R5; why")
+    Mod->>CC: add context ("you are Sonnet, route R5, why")
     Mod->>You: badge: → Sonnet · routine edit · why
     loop every model request in the turn
         CC->>Mod: turn.step
@@ -88,7 +88,7 @@ sequenceDiagram
     CC->>Mod: agent.spawn (subagent)
     Mod->>API: subagent on Haiku / Sonnet / Opus per route
     CC->>Mod: tool.call / turn.complete
-    Mod->>Mod: probe after the first steps; log the outcome
+    Mod->>Mod: probe after the first steps, then log the outcome
 ```
 
 What the routing test proved (`ROUTING-SPIKE.md`):
@@ -192,6 +192,39 @@ flowchart LR
 - **Only the first 600 characters of the prompt** and the route options are sent. The call is `POST https://api.typesafe.ai/v1/systemone`, model `jev-1.14.0` (pinned); the key comes from `TYPESAFE_API_KEY` only.
 - The question we ask returns a route, not an effort. Effort stays with the policy (§2.3 rule 8). The OpenRouter `typesafe/jev-router` model id is a different product: it also *runs* the model it picks, so it isn't used here.
 
+#### Cost: Jev isn't free
+
+TypeSafe requires credits before it will create an API key, and no free tier is confirmed. The usual rate is about $0.042 per million input tokens, with output free. That makes a classifier call about $0.00003, so a one-time $5 credit covers roughly 150,000 calls. Gateways (OpenRouter, Vercel AI Gateway, Cloudflare) also serve Jev, but they need an account too, and the code would need a small change to call them.
+
+**Recommended now: `classifier: { backend: haiku }`.** It does the same job on your Claude Max plan, which you already pay for, so it adds no account, key or credits. Each unclear prompt costs about 100 Haiku tokens. The Jev code stays in place. Buy a Jev credit only if shadow logs show Haiku routing unclear prompts badly.
+
+```yaml
+# .sp-ai-workflow.yaml
+modelSelector:
+  mode: shadow
+  classifier: { backend: haiku }   # free on Max; switch to jev later if logs justify it
+```
+
+#### Turning on Jev later (once you have a key)
+
+```mermaid
+flowchart LR
+    K["1. Buy credit,<br/>create key at TypeSafe"] --> E["2. export TYPESAFE_API_KEY<br/>in ~/.zshrc, restart the app"]
+    E --> R["3. claude --plugin-dir<br/>plugins/model-selector"]
+    R --> ID["4. /selector-why<br/>shows the repo id"]
+    ID --> AP["5. Add the id to<br/>~/.sp-ai-workflow/approvals.yaml"]
+    AP --> CF["6. classifier: backend jev<br/>in .sp-ai-workflow.yaml"]
+    CF --> V["7. Vague prompt, then /selector-why<br/>shows Classifier: jev"]
+```
+
+1. **Key:** buy the smallest credit pack at TypeSafe and create a key in the console.
+2. **Environment:** add `export TYPESAFE_API_KEY=…` to `~/.zshrc`, or the `env` block of `~/.claude/settings.json`. Then fully restart the desktop app and the IDE. Never put the key in a repo or in chat.
+3. **Run:** `npm install && npm run build:plugin`, then `claude --plugin-dir plugins/model-selector`.
+4. **Repo id:** `/selector-why` prints it.
+5. **Approve the repo:** create `~/.sp-ai-workflow/approvals.yaml` containing `jev: ["<repo id>"]`. Never approve a sensitive repo such as Fatcat; mark those with `sensitive: true` instead.
+6. **Switch:** set `classifier: { backend: jev }` in that repo's `.sp-ai-workflow.yaml`.
+7. **Check:** after a vague prompt, `/selector-why` shows `Classifier: jev · Jev N ms`. If it shows `fallback: …`, the reason is given: no key, not approved, a secret detected, a timeout, or 3 failures this session. Decisions are logged in `.local-data/spool`.
+
 ### 2.6 Models outside Claude (recommend only)
 
 Claude Code can only run Claude models. For free or other models (OpenRouter, OpenCode, Kilo Code, and Codex later), the selector only **recommends**. Running the work belongs to block 2, sub-agent spawning.
@@ -277,7 +310,7 @@ flowchart LR
     S4 --> S5[Step 5<br/>shadow period<br/>⏳ next]
     S5 --> S6[Steps 6–10<br/>enable routes, patterns,<br/>catalog, packaging]
     S3 -.-> J1[J1 Jev backend<br/>fixtures ✅]
-    J1 -.-> J2[J2 live Jev in shadow<br/>⏳ needs key + approval]
+    J1 -.-> J2[J2 live Jev in shadow<br/>optional: needs paid credit<br/>haiku backend recommended]
 ```
 
 **This repo today** (`.sp-ai-workflow.yaml`):
@@ -347,7 +380,7 @@ flowchart LR
 - **Model selector:**
   - a decision on how to measure ρ per route (STEP2-RESULTS);
   - whether to try the simpler no-classifier policy;
-  - a TypeSafe key and spend budget for J2.
+  - switch the classifier to `haiku` (free on Max). A Jev credit and key (J2) are optional and only needed if the Haiku logs disappoint (§2.5).
 - **Handoff and orchestration:**
   - try one write in an interactive session (approve the dialog);
   - when to merge the branch;
